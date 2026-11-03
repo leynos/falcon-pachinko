@@ -23,13 +23,15 @@ runs:
         python-version: ${{ inputs.python-version }}
     - name: Install uv
       uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      with:
+        version: "0.13.2"
     - name: Build sdist and wheel
       shell: bash
       env:
         OUT_DIR: ${{ inputs.out-dir }}
       run: |
         set -euo pipefail
-        uv build --out-dir "$OUT_DIR"
+        make release-wheel RELEASE_WHEEL_DIR="$OUT_DIR"
     - name: Stage distributions
       shell: bash
       env:
