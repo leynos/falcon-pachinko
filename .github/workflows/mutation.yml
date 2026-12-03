@@ -40,7 +40,7 @@ jobs:
       # rather than resolving the caller repository. Not used for any
       # external cloud auth.
       id-token: write
-    uses: leynos/shared-actions/.github/workflows/mutation-mutmut.yml@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+    uses: leynos/shared-actions/.github/workflows/mutation-mutmut.yml@89cbead6fdb41b65a9916b48b94365d77953cef1
     with:
       # The package is top-level, so the module-glob translation needs no
       # prefix stripped: `falcon_pachinko/router.py` scopes the run to
