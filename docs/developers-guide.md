@@ -344,6 +344,12 @@ locked `uv run` command. After the CI lane runs the dedicated `lint_toolchain`
 step, it uses `make test-ci` to avoid running those integration tests twice
 while keeping them in the local suite.
 
+Both targets run under `pytest-xdist` with `PYTEST_WORKERS` workers (default
+`2`, the billed vCPU count of the CI runner) and `--dist loadfile`, which keeps
+each module's fixtures on one worker. Measured on the same two cores the suite
+took 75 s serial and 41 s at `-n 2 --dist loadfile` (`load` 50 s; four workers
+gained nothing). Set `PYTEST_WORKERS=0` to run serially.
+
 ### Refreshing the lockfile
 
 - After changing dependency declarations in `pyproject.toml`, run `uv lock`,

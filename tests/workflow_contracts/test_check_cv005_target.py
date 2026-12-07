@@ -38,9 +38,11 @@ FULL_COMMIT = re.compile(r"[0-9a-f]{40}")
 PYTEST_OPTIONS_WITH_ARGUMENTS = frozenset({
     "-k",
     "-m",
+    "-n",
     "-o",
     "--confcutdir",
     "--deselect",
+    "--dist",
     "--ignore",
     "--ignore-glob",
     "--rootdir",
