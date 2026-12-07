@@ -252,7 +252,7 @@ def classic_run(
         argv,
         "pylint",
         "--rcfile=pyproject.toml",
-        "--jobs=1",
+        "--jobs=0",
         _MSG_TEMPLATE,
         *(str(fixture_dir / name) for name in sorted(_FIXTURES)),
     )
@@ -272,7 +272,7 @@ def df12_run(
         argv,
         "pylint",
         "--rcfile=pylintrc-df12.toml",
-        "--jobs=1",
+        "--jobs=0",
         _MSG_TEMPLATE,
         *(str(fixture_dir / name) for name in sorted(_FIXTURES)),
     )
@@ -467,6 +467,22 @@ def test_df12_pass_reports_its_diagnostics(
     )
     assert ("broken.py", "E0001") in findings, "the df12 config must report syntax"
     assert df12_run.returncode != 0, "a df12 finding must fail the pass"
+
+
+def test_df12_pass_reports_each_diagnostic_once_across_workers(
+    df12_run: CompletedRun,
+) -> None:
+    """With every core in use, the one bare assert is still reported once.
+
+    The pass runs with ``--jobs=0``, so Pylint spreads the fixture modules over
+    worker processes. A plugin that registered its checkers once per worker
+    would repeat each message there.
+    """
+    reported = [line for line in df12_run.stdout.splitlines() if ":C9102:" in line]
+
+    assert len(reported) == 1, (
+        f"the single bare assert must be reported once:\n{df12_run.stdout}"
+    )
 
 
 def test_classic_pass_does_not_load_the_df12_plugin(
