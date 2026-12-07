@@ -137,7 +137,7 @@ def test_pylint_targets_include_gate_scripts_and_helper_tests() -> None:
 def test_pylint_pass_checks_its_runtime_then_lints_with_every_core(
     target: str, rcfile: str, runtime_check: str
 ) -> None:
-    """Each pass verifies its interpreter before running one Pylint worker.
+    """Each pass verifies its interpreter before Pylint picks its own worker count.
 
     An explicit ``--rcfile`` stops either pass from picking up ambient
     configuration, such as a user's ``~/.pylintrc``.
