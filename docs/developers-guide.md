@@ -880,10 +880,12 @@ the newest release, and it declares `astroid>=4.0.2,<=4.1.dev0`, which excludes
 Pylint release accepts it, and a test asserts that
 `make lint-pylint ASTROID_VERSION=4.3.1` fails dependency resolution.
 
-The df12 pass additionally pins `df12-python-lints` 0.3.0 through
-`DF12_PYTHON_LINTS_VERSION`, installed from the `v0.3.0` tag of the
-`df12-python-lints` repository. The runtime check refuses to run if any other
-version of `df12-python-lints` is installed.
+The df12 pass additionally pins `df12-python-lints` 0.4.0 through
+`DF12_PYTHON_LINTS_VERSION`, installed from the commit named by
+`DF12_PYTHON_LINTS_REF` (390ab091, which stops `--jobs` from repeating each
+message once per worker; no release tag carries it yet). The runtime check
+refuses to run if any other version of `df12-python-lints` is installed. Both
+Pylint passes run with `--jobs=0`.
 
 #### The classic pass on PyPy
 

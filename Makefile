@@ -99,8 +99,8 @@ PYLINT_RUNTIME_CHECK = --implementation pypy --python-version 3.12 \
 # df12 pass: the plugin, and ambrleaks from the same package, on CPython 3.14.
 DF12_PYTHON ?= cpython@3.14
 DF12_PYTHON_VERSION ?= 3.14
-DF12_PYTHON_LINTS_VERSION ?= 0.3.0
-DF12_PYTHON_LINTS_REF ?= v$(DF12_PYTHON_LINTS_VERSION)
+DF12_PYTHON_LINTS_VERSION ?= 0.4.0
+DF12_PYTHON_LINTS_REF ?= 390ab091270cc3f70ac013deee8ed16f5180d802
 DF12_PYTHON_LINTS = df12-python-lints @ git+https://github.com/leynos/df12-python-lints.git@$(DF12_PYTHON_LINTS_REF)
 DF12_TOOL = PYLINTHOME=$(PYLINT_CACHE)/cpython$(DF12_PYTHON_VERSION) \
 	$(UV_ENV) $(UV) tool run --python $(DF12_PYTHON) \
@@ -237,11 +237,11 @@ lint-pylint: uv ## Run the classic Pylint checks on PyPy 8.0.0 (Python 3.12)
 	$(PYLINT_TOOL) --python "$$python" \
 		python tools/check_lint_runtime.py $(PYLINT_RUNTIME_CHECK); \
 	$(PYLINT_TOOL) --python "$$python" \
-		pylint --rcfile=pyproject.toml --jobs=1 $(PYLINT_TARGETS)
+		pylint --rcfile=pyproject.toml --jobs=0 $(PYLINT_TARGETS)
 
 lint-df12: uv ## Run df12-python-lints and ambrleaks on CPython 3.14
 	$(DF12_TOOL) python tools/check_lint_runtime.py $(DF12_RUNTIME_CHECK)
-	$(DF12_TOOL) pylint --rcfile=pylintrc-df12.toml --jobs=1 $(PYLINT_TARGETS)
+	$(DF12_TOOL) pylint --rcfile=pylintrc-df12.toml --jobs=0 $(PYLINT_TARGETS)
 	$(AMBRLEAKS) tests
 
 typecheck: build uv ## Run typechecking

@@ -144,7 +144,7 @@ def test_pylint_pass_checks_its_runtime_then_lints_single_worker(
     """
     recipe = makefile_recipe(target)
     check = recipe.find(f"tools/check_lint_runtime.py {runtime_check}")
-    lint = recipe.find(f"pylint --rcfile={rcfile} --jobs=1 $(PYLINT_TARGETS)")
+    lint = recipe.find(f"pylint --rcfile={rcfile} --jobs=0 $(PYLINT_TARGETS)")
 
     assert check != -1, f"{target} must run the runtime check:\n{recipe}"
     assert lint != -1, f"{target} must lint with {rcfile} and one worker:\n{recipe}"
