@@ -264,11 +264,16 @@ nixie: $(NIXIE) ## Validate Mermaid diagrams
 	  -not -path './.uv-tools/*' -not -path './.uv-python/*' \
 	  -print0 | xargs -0 $(NIXIE)
 
+# Two workers is the billed vCPU count of the CI runner; `loadfile` keeps each
+# module's fixtures on one worker. `PYTEST_WORKERS=0` runs the suite serially.
+PYTEST_WORKERS ?= 2
+PYTEST_XDIST = -n $(PYTEST_WORKERS) --dist loadfile
+
 test: build uv pytest ## Run the complete test suite
-	uv run --locked --extra examples pytest -v
+	uv run --locked --extra examples pytest -v $(PYTEST_XDIST)
 
 test-ci: build uv pytest ## Run tests after CI's dedicated lint-toolchain step
-	uv run --locked --extra examples pytest -v -m "not lint_toolchain"
+	uv run --locked --extra examples pytest -v -m "not lint_toolchain" $(PYTEST_XDIST)
 
 # Mutation testing is not a commit gate: it is slow and it is informational.
 # `.github/workflows/mutation.yml` calls the estate's reusable workflow, which
