@@ -134,20 +134,20 @@ def test_pylint_targets_include_gate_scripts_and_helper_tests() -> None:
     ],
     ids=["classic", "df12"],
 )
-def test_pylint_pass_checks_its_runtime_then_lints_single_worker(
+def test_pylint_pass_checks_its_runtime_then_lints_with_every_core(
     target: str, rcfile: str, runtime_check: str
 ) -> None:
-    """Each pass verifies its interpreter before running one Pylint worker.
+    """Each pass verifies its interpreter before Pylint picks its own worker count.
 
     An explicit ``--rcfile`` stops either pass from picking up ambient
     configuration, such as a user's ``~/.pylintrc``.
     """
     recipe = makefile_recipe(target)
     check = recipe.find(f"tools/check_lint_runtime.py {runtime_check}")
-    lint = recipe.find(f"pylint --rcfile={rcfile} --jobs=1 $(PYLINT_TARGETS)")
+    lint = recipe.find(f"pylint --rcfile={rcfile} --jobs=0 $(PYLINT_TARGETS)")
 
     assert check != -1, f"{target} must run the runtime check:\n{recipe}"
-    assert lint != -1, f"{target} must lint with {rcfile} and one worker:\n{recipe}"
+    assert lint != -1, f"{target} must lint with {rcfile} and every core:\n{recipe}"
     assert check < lint, f"{target} must verify its runtime before linting"
 
 

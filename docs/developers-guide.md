@@ -873,17 +873,19 @@ host interpreter. In particular, the df12 pass runs on 3.14 without flagging the
 `from __future__ import annotations` imports that baseline-3.12 modules need:
 `redundant-future-annotations` (C9112) stays dormant below a 3.14 baseline.
 
-Both passes run one Pylint worker (`--jobs=1`) and pin Pylint 4.0.8 and
-`astroid` 4.0.4 through `PYLINT_VERSION` and `ASTROID_VERSION`. Pylint 4.0.8 is
-the newest release, and it declares `astroid>=4.0.2,<=4.1.dev0`, which excludes
+Both passes run on every core (`--jobs=0`) and pin Pylint 4.0.8 and `astroid`
+4.0.4 through `PYLINT_VERSION` and `ASTROID_VERSION`. Pylint 4.0.8 is the
+newest release, and it declares `astroid>=4.0.2,<=4.1.dev0`, which excludes
 `astroid` 4.3.x. The upgrade to `astroid` 4.3.1 is therefore deferred until a
 Pylint release accepts it, and a test asserts that
 `make lint-pylint ASTROID_VERSION=4.3.1` fails dependency resolution.
 
-The df12 pass additionally pins `df12-python-lints` 0.3.0 through
-`DF12_PYTHON_LINTS_VERSION`, installed from the `v0.3.0` tag of the
-`df12-python-lints` repository. The runtime check refuses to run if any other
-version of `df12-python-lints` is installed.
+The df12 pass additionally pins `df12-python-lints` 0.4.0 through
+`DF12_PYTHON_LINTS_VERSION`, installed from the commit named by
+`DF12_PYTHON_LINTS_REF` (390ab091, which stops `--jobs` from repeating each
+message once per worker; no release tag carries it yet). The runtime check
+refuses to run if any other version of `df12-python-lints` is installed. Both
+Pylint passes run with `--jobs=0`.
 
 #### The classic pass on PyPy
 
