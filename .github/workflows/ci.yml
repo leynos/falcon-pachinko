@@ -62,7 +62,7 @@ jobs:
         # `--git`. The action
         # installs a prebuilt release through a hardened cargo-binstall rather
         # than building from source.
-        uses: leynos/shared-actions/.github/actions/install-mdtablefix@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/install-mdtablefix@b7195f5013886bb74b3d423dcaf34cf58df56d11
         with:
           version: "0.6.1"
 
@@ -109,12 +109,12 @@ jobs:
       # Runs Ruff, the classic Pylint pass on PyPy, and the df12 pass on
       # CPython 3.14. Each Pylint pass verifies its interpreter first.
       - name: Install the YAML lint tools
-        uses: leynos/shared-actions/.github/actions/install-yaml-lint@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/install-yaml-lint@b7195f5013886bb74b3d423dcaf34cf58df56d11
       - name: Run linters
         run: make lint
 
       - name: Duplication gate
-        uses: leynos/shared-actions/.github/actions/df12-duplication@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/df12-duplication@b7195f5013886bb74b3d423dcaf34cf58df56d11
 
       # Drive the real PyPy and CPython Pylint passes through the Makefile. The
       # tests never skip, so an unprovisioned interpreter fails this step
@@ -157,7 +157,7 @@ jobs:
       # the work and the CodeScene upload for the same commit.
       - name: Generate coverage
         if: github.event_name == 'pull_request'
-        uses: leynos/shared-actions/.github/actions/generate-coverage@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/generate-coverage@b7195f5013886bb74b3d423dcaf34cf58df56d11
         with:
           output-path: coverage.xml
           format: cobertura
