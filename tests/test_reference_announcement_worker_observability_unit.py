@@ -7,6 +7,7 @@ import contextlib
 import logging
 import typing as typ
 
+import falcon
 import pytest
 import pytest_asyncio
 
@@ -16,7 +17,7 @@ from examples.reference_app.observability import (
     OUTCOME_DISCONNECTED,
     OUTCOME_TIMEOUT,
 )
-from examples.reference_app.services import AnnouncementFeed
+from examples.reference_app.services import Announcement, AnnouncementFeed
 from examples.reference_app.workers import announcement_worker
 from falcon_pachinko.websocket import WebSocketConnectionManager
 from falcon_pachinko.workers import WorkerController
@@ -37,7 +38,9 @@ from tests._stubs import (
     AlwaysFailingWebSocket,
     BlockingWebSocket,
     DisconnectingWebSocket,
+    GroupFailingWebSocket,
     SignallingWebSocket,
+    SnapshotTimeoutBackend,
 )
 
 if typ.TYPE_CHECKING:
@@ -52,7 +55,7 @@ class _FailingFeed:
         self.calls = 0
         self.waiting = asyncio.Event()
 
-    async def next_event(self) -> tuple[str, dict[str, object]]:
+    async def next_event(self) -> Announcement:
         """Fail once, then block until the worker is cancelled."""
         self.calls += 1
         if self.calls == 1:
@@ -121,6 +124,12 @@ async def test_observer_records_bounded_delivery_observations(
     assert observer.restarts == 0, "expected failures must not count a restart"
     assert observer.spans == [CONSUME_SPAN, DELIVER_SPAN] * 3, (
         "each announcement must produce one consume span and one delivery span"
+    )
+    assert len(observer.latencies) == 3, (
+        "each dequeued announcement must record one enqueue-to-delivery duration"
+    )
+    assert all(latency >= 0 for latency in observer.latencies), (
+        "an enqueue-to-delivery duration cannot be negative"
     )
 
 
@@ -266,6 +275,98 @@ async def test_empty_room_still_emits_a_delivery_span(
 
     assert observer.spans == [CONSUME_SPAN, DELIVER_SPAN] * 2, (
         "an empty room must still produce a delivery span for its announcement"
+    )
+
+
+@pytest.mark.asyncio
+async def test_snapshot_failure_emits_delivery_span_and_drops_event(
+    controller: WorkerController,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A snapshot failure must still close a delivery span and count the drop."""
+    feed = AnnouncementFeed()
+    backend = SnapshotTimeoutBackend()
+    conn_mgr = WebSocketConnectionManager(backend)
+    observer = RecordingObserver()
+    zephyr_received = asyncio.Event()
+    zephyr_healthy = SignallingWebSocket(expected=1, received=zephyr_received)
+    await register(conn_mgr, "zephyr-healthy", zephyr_healthy, "zephyr")
+    sleep = RecordingSleep()
+
+    caplog.set_level(logging.DEBUG, logger=WORKER_LOGGER)
+    await controller.start(
+        announcement_worker,
+        conn_mgr=conn_mgr,
+        announcement_feed=feed,
+        restart_delay=RESTART_DELAY,
+        sleep=sleep,
+        observer=observer,
+    )
+    await feed.publish("atlas", {"seq": 1})
+    await feed.publish("zephyr", {"seq": 2})
+
+    await wait_for_event(zephyr_received, "delivery after the snapshot recovered")
+    await controller.stop()
+
+    assert observer.spans == [CONSUME_SPAN, DELIVER_SPAN] * 2, (
+        "a snapshot failure must still produce a delivery span"
+    )
+    assert observer.dropped == 1, "the dequeued event must count as dropped"
+    assert observer.restarts == 1, "the snapshot failure must restart the loop"
+    errors = error_records(caplog)
+    assert len(errors) == 1, "the snapshot failure must be reported once"
+    assert errors[0].exc_info is not None, (
+        "the snapshot failure must be logged with a traceback"
+    )
+    assert isinstance(errors[0].exc_info[1], TimeoutError), (
+        "the reported failure must be the backend snapshot timeout"
+    )
+    assert zephyr_healthy.messages == [{"seq": 2}], (
+        "delivery must resume after the snapshot failure"
+    )
+
+
+@pytest.mark.asyncio
+async def test_grouped_leaves_count_one_recipient_per_outcome(
+    controller: WorkerController,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Two disconnect leaves from one recipient must count as one recipient."""
+    feed = AnnouncementFeed()
+    conn_mgr = WebSocketConnectionManager()
+    observer = RecordingObserver()
+    atlas_received = asyncio.Event()
+    atlas_healthy = SignallingWebSocket(expected=1, received=atlas_received)
+    zephyr_received = asyncio.Event()
+    zephyr_healthy = SignallingWebSocket(expected=1, received=zephyr_received)
+    grouped = GroupFailingWebSocket(
+        falcon.WebSocketDisconnected(1001), falcon.WebSocketDisconnected(1002)
+    )
+    await register(conn_mgr, "atlas-healthy", atlas_healthy, "atlas")
+    await register(conn_mgr, "atlas-grouped", grouped, "atlas")
+    await register(conn_mgr, "zephyr-healthy", zephyr_healthy, "zephyr")
+
+    caplog.set_level(logging.DEBUG, logger=WORKER_LOGGER)
+    await controller.start(
+        announcement_worker,
+        conn_mgr=conn_mgr,
+        announcement_feed=feed,
+        observer=observer,
+    )
+    await feed.publish("atlas", {"seq": 1})
+    await feed.publish("zephyr", {"seq": 2})
+
+    await wait_for_event(zephyr_received, "the next announcement")
+    await controller.stop()
+
+    assert atlas_healthy.messages == [{"seq": 1}], (
+        "the healthy recipient must still receive the announcement"
+    )
+    assert observer.failures == [(OUTCOME_DISCONNECTED, 1)], (
+        "one recipient raising two disconnect leaves must count as one recipient"
+    )
+    assert error_records(caplog) == [], (
+        "grouped expected leaves must not be logged as errors"
     )
 
 

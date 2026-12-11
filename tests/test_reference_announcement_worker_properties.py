@@ -11,6 +11,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from examples.reference_app.resources import _workspace_room
+from examples.reference_app.services import Announcement
 from examples.reference_app.workers import announcement_worker
 from falcon_pachinko.websocket import WebSocketConnectionManager
 from falcon_pachinko.workers import WorkerController
@@ -39,12 +40,12 @@ WORKER_LOGGER = "examples.reference_app.workers"
 class _ScriptedFeed:
     """Feed double that signals once every scripted announcement is consumed."""
 
-    def __init__(self, events: list[tuple[str, dict[str, object]]]) -> None:
+    def __init__(self, events: list[Announcement]) -> None:
         """Keep the scripted events and create the consumed signal."""
         self._events = list(events)
         self.consumed = asyncio.Event()
 
-    async def next_event(self) -> tuple[str, dict[str, object]]:
+    async def next_event(self) -> Announcement:
         """Return the next event, then block until the worker is cancelled."""
         if self._events:
             return self._events.pop(0)
@@ -191,10 +192,11 @@ async def _run_scenario(
     conn_mgr = WebSocketConnectionManager()
     healthy, failed_rooms, blocked = await _build_rooms(conn_mgr, faults)
 
-    scripted: list[tuple[str, dict[str, object]]] = [
-        (workspace, {"seq": index}) for index, workspace in enumerate(events)
-    ]
-    feed = _ScriptedFeed(scripted)
+    published_at = time.monotonic()
+    feed = _ScriptedFeed([
+        Announcement(workspace, {"seq": index}, published_at)
+        for index, workspace in enumerate(events)
+    ])
     delays: list[float] = []
 
     def sleep(delay: float) -> cabc.Awaitable[None]:

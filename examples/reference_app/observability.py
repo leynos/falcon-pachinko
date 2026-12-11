@@ -19,6 +19,7 @@ __all__ = [
     "DROPPED_EVENT_METRIC",
     "OUTCOME_DISCONNECTED",
     "OUTCOME_TIMEOUT",
+    "QUEUE_TO_DELIVERY_METRIC",
     "RESTART_METRIC",
     "AnnouncementObserver",
     "NullAnnouncementObserver",
@@ -38,6 +39,9 @@ DROPPED_EVENT_METRIC = "announcement.events.dropped"
 
 #: Counter for restarts of the consuming loop.
 RESTART_METRIC = "announcement.worker.restarts"
+
+#: Distribution of enqueue-to-completion durations for dequeued announcements.
+QUEUE_TO_DELIVERY_METRIC = "announcement.queue_to_delivery"
 
 #: Bounded outcome label for a recipient that had disconnected.
 OUTCOME_DISCONNECTED = "disconnected"
@@ -79,6 +83,10 @@ class AnnouncementObserver(typ.Protocol):
         """Count one restart of the consuming loop."""
         ...
 
+    def record_queue_to_delivery(self, seconds: float, /) -> None:
+        """Record the enqueue-to-completion duration of one announcement."""
+        ...
+
 
 class NullAnnouncementObserver:
     """Observer that discards every observation."""
@@ -101,3 +109,8 @@ class NullAnnouncementObserver:
     @staticmethod
     def record_restart() -> None:
         """Discard a restart count."""
+
+    @staticmethod
+    def record_queue_to_delivery(seconds: float, /) -> None:
+        """Discard an enqueue-to-delivery duration."""
+        del seconds

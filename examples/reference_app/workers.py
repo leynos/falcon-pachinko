@@ -6,6 +6,7 @@ import asyncio
 import dataclasses as dc
 import logging
 import math
+import time
 import typing as typ
 
 import falcon
@@ -144,38 +145,65 @@ async def _send_to_recipient(
     await asyncio.wait_for(websocket.send_media(payload), send_timeout)
 
 
-def _classify_failures(
-    failures: list[BaseException],
-) -> tuple[int, int, list[BaseException]]:
-    """Count expected failures and collect the ones that need supervision.
+def _failure_outcomes(
+    failure: BaseException,
+) -> tuple[set[str], list[BaseException]]:
+    """Classify one recipient's failure into bounded outcomes and unexpected leaves.
 
-    Nested ``BaseExceptionGroup`` leaves are classified individually, so a
+    Nested ``BaseExceptionGroup`` leaves are inspected individually, so a
     recipient that reports its own group of disconnects or timeouts stays an
     expected delivery failure. Cancellation and other non-``Exception`` leaves
     are re-raised rather than absorbed.
 
     Returns
     -------
+    tuple[set[str], list[BaseException]]
+        The bounded outcomes this recipient experienced, and its unexpected
+        leaves.
+    """
+    outcomes: set[str] = set()
+    unexpected: list[BaseException] = []
+    pending = [failure]
+    while pending:
+        item = pending.pop()
+        match item:
+            case BaseExceptionGroup():
+                pending.extend(item.exceptions)
+            case falcon.WebSocketDisconnected():
+                outcomes.add(OUTCOME_DISCONNECTED)
+            case TimeoutError():
+                outcomes.add(OUTCOME_TIMEOUT)
+            case Exception():
+                unexpected.append(item)
+            case _:
+                raise item
+    return outcomes, unexpected
+
+
+def _classify_failures(
+    failures: list[BaseException],
+) -> tuple[int, int, list[BaseException]]:
+    """Count affected recipients per expected outcome and collect unexpected leaves.
+
+    Each top-level entry corresponds to one recipient, so a recipient whose
+    send raises a group of two disconnects counts as one disconnected
+    recipient, not two.
+
+    Returns
+    -------
     tuple[int, int, list[BaseException]]
-        Disconnect and timeout counts, and the unexpected failures.
+        Disconnected and timed-out recipient counts, and the unexpected leaves.
     """
     disconnected = 0
     timeouts = 0
     unexpected: list[BaseException] = []
-    pending = list(failures)
-    while pending:
-        failure = pending.pop()
-        match failure:
-            case BaseExceptionGroup():
-                pending.extend(failure.exceptions)
-            case falcon.WebSocketDisconnected():
-                disconnected += 1
-            case TimeoutError():
-                timeouts += 1
-            case Exception():
-                unexpected.append(failure)
-            case _:
-                raise failure
+    for failure in failures:
+        outcomes, leaves = _failure_outcomes(failure)
+        if OUTCOME_DISCONNECTED in outcomes:
+            disconnected += 1
+        if OUTCOME_TIMEOUT in outcomes:
+            timeouts += 1
+        unexpected.extend(leaves)
     return disconnected, timeouts, unexpected
 
 
@@ -252,13 +280,13 @@ async def _deliver_announcement(
     Room membership is resolved once, before any send. A backend failure while
     listing recipients therefore propagates to the supervising loop instead of
     being counted as a recipient that stopped accepting frames, and every send
-    below uses that same snapshot. A delivery span is emitted for every
-    announcement, including one whose room currently has no recipients, so span
-    counts match dequeued events.
+    below uses that same snapshot. The delivery span covers the room snapshot
+    and the sends, so it is emitted for every dequeued announcement, including
+    one whose room is empty or whose snapshot fails.
     """
     room = _workspace_room(workspace_id)
-    recipients = [websocket async for websocket in conn_mgr.connections(room=room)]
     with _SafeSpan(policy.observer, DELIVER_SPAN):
+        recipients = [websocket async for websocket in conn_mgr.connections(room=room)]
         if not recipients:
             return
         await _send_announcement(recipients, payload, policy)
@@ -274,14 +302,25 @@ async def _run_announcement_worker(
     while True:
         event_dequeued = False
         try:
-            # The consume span covers the wait for the next feed event, which
-            # includes time the consumer spends idle. That is the queue latency
-            # this worker can observe; queue age before dequeue is not visible
-            # at this boundary.
+            # The consume span covers only the wait for the next feed event.
+            # Queue age is measured separately from the feed's enqueue time.
             with _SafeSpan(policy.observer, CONSUME_SPAN):
-                workspace_id, payload = await announcement_feed.next_event()
+                announcement = await announcement_feed.next_event()
             event_dequeued = True
-            await _deliver_announcement(conn_mgr, workspace_id, payload, policy)
+            try:
+                await _deliver_announcement(
+                    conn_mgr,
+                    announcement.workspace_id,
+                    announcement.payload,
+                    policy,
+                )
+            finally:
+                # Enqueue to delivery completion: this includes the queue wait
+                # and the delivery attempt, and excludes time before publish.
+                _observe(
+                    policy.observer.record_queue_to_delivery,
+                    time.monotonic() - announcement.enqueued_at,
+                )
         except Exception:
             # This consumer serves every workspace, so any escaping delivery
             # failure would permanently stop unrelated users' announcements.

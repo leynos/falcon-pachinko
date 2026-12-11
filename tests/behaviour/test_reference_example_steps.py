@@ -20,6 +20,7 @@ from examples.reference_app.resources import (
 )
 from examples.reference_app.server import _require_token_hook
 from examples.reference_app.services import (
+    Announcement,
     AnnouncementFeed,
     AuditTrail,
     TokenAuthenticator,
@@ -50,7 +51,7 @@ class ReferenceScenario:
     instances: list[WebSocketResource]
     connection: SimulatorConnection | None = None
     resource: TaskStreamResource | None = None
-    last_event: tuple[str, dict[str, object]] | None = None
+    last_event: Announcement | None = None
 
 
 _MISSING_TASK_RESOURCE_MSG = "TaskStreamResource was not instantiated"
@@ -188,9 +189,10 @@ def then_acknowledgement(context: ReferenceScenario) -> None:
 def then_feed_capture(context: ReferenceScenario) -> None:
     """Validate that the AnnouncementFeed observed the broadcast event."""
     assert context.last_event is not None, "the feed must have captured an event"
-    workspace, payload = context.last_event
-    assert workspace == "atlas", "the event must be scoped to workspace 'atlas'"
-    nested = payload["payload"]
+    assert context.last_event.workspace_id == "atlas", (
+        "the event must be scoped to workspace 'atlas'"
+    )
+    nested = context.last_event.payload["payload"]
     assert isinstance(nested, dict), "the broadcast event must nest a payload mapping"
     assert nested["kind"] == "task_added", (
         "the nested payload must be a task_added event"

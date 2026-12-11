@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses as dc
+import time
 import typing as typ
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
 __all__ = [
+    "Announcement",
     "AnnouncementFeed",
     "AuditTrail",
     "AuthenticationError",
@@ -220,18 +222,33 @@ class AuditTrail:
                     metadata["connection"] = connection_id
 
 
+@dc.dataclass(frozen=True, slots=True)
+class Announcement:
+    """One queued announcement and the monotonic time it was published."""
+
+    workspace_id: str
+    payload: dict[str, object]
+    enqueued_at: float
+
+
 class AnnouncementFeed:
     """Async queue used by workers to broadcast state changes."""
 
     def __init__(self) -> None:
         """Create the unbounded queue that carries workspace announcements."""
-        self._queue: asyncio.Queue[tuple[str, dict[str, object]]] = asyncio.Queue()
+        self._queue: asyncio.Queue[Announcement] = asyncio.Queue()
 
     async def publish(self, workspace_id: str, payload: dict[str, object]) -> None:
         """Publish ``payload`` for ``workspace_id`` subscribers."""
-        await self._queue.put((workspace_id, payload))
+        await self._queue.put(
+            Announcement(
+                workspace_id=workspace_id,
+                payload=payload,
+                enqueued_at=time.monotonic(),
+            )
+        )
 
-    async def next_event(self) -> tuple[str, dict[str, object]]:
+    async def next_event(self) -> Announcement:
         """Wait for the next announcement event."""
         return await self._queue.get()
 

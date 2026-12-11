@@ -67,6 +67,7 @@ class RecordingObserver:
         self.spans: list[str] = []
         self.failures: list[tuple[str, int]] = []
         self.exits: list[tuple[object, object, object]] = []
+        self.latencies: list[float] = []
         self.dropped = 0
         self.restarts = 0
 
@@ -86,6 +87,11 @@ class RecordingObserver:
     def record_restart(self) -> None:
         """Record one restart of the consuming loop."""
         self.restarts += 1
+
+    # pylint: disable-next=trivial-attribute-wrapper  # recording the duration is this stub's entire purpose
+    def record_queue_to_delivery(self, seconds: float) -> None:
+        """Record one enqueue-to-delivery duration."""
+        self.latencies.append(seconds)
 
 
 class FailingObserver:
@@ -114,6 +120,13 @@ class FailingObserver:
     @staticmethod
     def record_restart() -> None:
         """Fail while recording a restart."""
+        msg = "observer metric failed"
+        raise RuntimeError(msg)
+
+    @staticmethod
+    def record_queue_to_delivery(seconds: float) -> None:
+        """Fail while recording an enqueue-to-delivery duration."""
+        del seconds
         msg = "observer metric failed"
         raise RuntimeError(msg)
 

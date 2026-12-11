@@ -236,11 +236,14 @@ async def test_announcement_feed_preserves_order() -> None:
     await feed.publish("atlas", {"type": "b"})
     first = await feed.next_event()
     second = await feed.next_event()
-    assert first == ("atlas", {"type": "a"}), (
+    assert (first.workspace_id, first.payload) == ("atlas", {"type": "a"}), (
         "the first published event must come first"
     )
-    assert second == ("atlas", {"type": "b"}), (
+    assert (second.workspace_id, second.payload) == ("atlas", {"type": "b"}), (
         "the second published event must follow the first"
+    )
+    assert first.enqueued_at <= second.enqueued_at, (
+        "publish must record monotonic enqueue timestamps in order"
     )
 
 
