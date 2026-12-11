@@ -50,6 +50,10 @@ The worker's policy is explicit and keyword-only, forwarded by
 - `observer: AnnouncementObserver = NullAnnouncementObserver()` receives spans
   and bounded counters. `examples/reference_app/observability.py` defines the
   protocol, the no-op default, and the fixed span and outcome names.
+- `clock: Callable[[], float] = time.monotonic` measures
+  enqueue-to-delivery durations. `AnnouncementFeed` takes the same clock and
+  timestamps each publish with it; inject one clock into both so the recorded
+  duration shares a time base.
 
 `announcement_worker` is a synchronous factory: it validates the policy and
 only then returns the consuming coroutine. `WorkerController.start()` therefore
@@ -79,11 +83,17 @@ announcement, including an empty room or a failed delivery; it excludes idle
 time before publication. Delivery failures are counted per affected recipient
 by the bounded outcomes `disconnected` and `timeout`, a dropped event is
 counted only after a successful dequeue whose delivery was abandoned, and
-restarts have their own counter. Observer calls are isolated so a telemetry
-fault is logged at DEBUG and cannot change delivery, supervision, or
-cancellation. Spans finish without the worker's exception or traceback, and no
-observation carries a workspace or connection identifier, payload, or exception
-value.
+restarts have their own counter. Observer methods that raise `Exception` are
+isolated: a telemetry fault is logged at DEBUG and cannot change delivery or
+supervision. `BaseException` subclasses, including cancellation, propagate and
+are never swallowed. Spans finish without the worker's exception or traceback,
+and no observation carries a workspace or connection identifier, payload, or
+exception value.
+
+Dequeue, delivery, and supervision share one coroutine. A restart therefore
+reuses the injected feed, connection manager, clock, and policy without any
+re-registration; splitting supervision out would duplicate the retry loop or
+require a second controller, so the coupling is deliberate.
 
 `_failure_outcomes` walks each recipient's nested `BaseExceptionGroup` leaves
 and reduces them to a set of bounded outcomes, so a recipient that reports its

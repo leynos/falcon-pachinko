@@ -1022,6 +1022,7 @@ The worker takes its policy as keyword-only options, passed through
 | `restart_delay` | `1.0` seconds                | Pause before restarting after an unexpected failure.             |
 | `sleep`         | `asyncio.sleep`              | Awaitable used for the restart delay; injectable for tests.      |
 | `observer`      | `NullAnnouncementObserver()` | Optional telemetry sink; the default discards every observation. |
+| `clock`         | `time.monotonic`             | Clock for queue-to-delivery durations; inject the feed's clock.  |
 
 `send_timeout` must be positive and finite; `NaN`, zero, and infinities are
 rejected because they would disable the per-send deadline. `restart_delay` must
@@ -1046,8 +1047,10 @@ counted with `announcement.worker.restarts`.
 
 Observations never include workspace identifiers, connection identifiers,
 payloads, or exception values; a span always finishes without receiving the
-worker's exception or traceback. An observer that raises is logged at debug
-level and never affects delivery, supervision, or cancellation.
+worker's exception or traceback. An observer method that raises `Exception` is
+logged at debug level and never affects delivery or supervision.
+`BaseException` subclasses, including cancellation, propagate and are never
+swallowed.
 
 The live pytest-bdd feature verifies the full journey, including
 `workspace.loaded`, `project.loaded`, `session.open`, `message.received`,

@@ -960,16 +960,19 @@ that the extension point is concrete rather than aspirational. Its
    `announcement.queue_to_delivery` records the duration from the feed's
    enqueue timestamp to delivery completion, once per dequeued announcement,
    including an empty room or a failed delivery; it excludes idle time before
-   publication. Delivery failures are counted per affected recipient with the
-   bounded outcomes `disconnected` and `timeout`; `announcement.events.dropped`
-   is counted only after a successful dequeue whose delivery was abandoned, and
+   publication. The feed and the worker share one injected
+   `clock: Callable[[], float]`, defaulting to `time.monotonic`. Delivery
+   failures are counted per affected recipient with the bounded outcomes
+   `disconnected` and `timeout`; `announcement.events.dropped` is counted only
+   after a successful dequeue whose delivery was abandoned, and
    `announcement.worker.restarts` counts loop restarts. No observation carries
    a workspace or connection identifier, payload, or exception value, and span
-   exits never receive the worker's exception or traceback. Observer calls are
-   isolated: a telemetry failure is logged at DEBUG and cannot change delivery,
-   supervision, or cancellation. The worker keeps its separate DEBUG messages
-   for disconnects and timeouts and its ERROR record with a traceback for
-   unexpected failures.
+   exits never receive the worker's exception or traceback. Observer methods
+   that raise `Exception` are isolated: a telemetry failure is logged at DEBUG
+   and cannot change delivery or supervision. `BaseException` subclasses,
+   including cancellation, propagate and are never swallowed. The worker keeps
+   its separate DEBUG messages for disconnects and timeouts and its ERROR
+   record with a traceback for unexpected failures.
 
 ### 3.9. API Overview
 
