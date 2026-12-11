@@ -8,9 +8,12 @@ run decides, so a failure names the rule rather than the whole pipeline.
 from __future__ import annotations
 
 import json
+import shutil
 import typing as typ
 
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
 from scripts import release_assets
 from scripts.release_assets import PypiFile, Source, State
@@ -263,3 +266,71 @@ def test_malformed_github_entry_reports_its_source(tmp_path: pth.Path) -> None:
         release_assets.ReleaseAssetError, match=r"assets\.json.*malformed"
     ):
         release_assets.read_github_assets(assets)
+
+
+_STAGED_NAMES = ("a.whl", "b.tar.gz", "c.whl", "d.tar.gz")
+_STAGED_BUNDLE = "falcon-pachinko-v1.2.3.sigstore.json"
+_STAGE_MODES = ("identical", "matching", "wrong-digest", "wrong-name", "missing")
+
+
+@settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(
+    names=st.lists(st.sampled_from(_STAGED_NAMES), unique=True),
+    modes=st.dictionaries(
+        st.sampled_from(_STAGED_NAMES),
+        st.sampled_from(_STAGE_MODES),
+        max_size=len(_STAGED_NAMES),
+    ),
+)
+def test_mixed_staged_sets_need_records_only_for_foreign_distributions(
+    tmp_path: pth.Path, names: list[str], modes: dict[str, str]
+) -> None:
+    """Foreign distributions need a matching record; bundles and rebuilds do not.
+
+    The drawn name order also varies the order in which the files are staged,
+    so the decision must depend on the bytes and records, not on creation order.
+    """
+    root = tmp_path / "case"
+    shutil.rmtree(root, ignore_errors=True)
+    root.mkdir()
+    publish = _built(root / "publish", *names)
+    staged = root / "staged"
+    staged.mkdir()
+    provenance = root / "provenance"
+    expected: list[str] = []
+    is_every_record_matching = True
+    for name in names:
+        mode = modes.get(name, "identical")
+        if mode == "identical":
+            (staged / name).write_bytes((publish / name).read_bytes())
+            continue
+        payload = f"foreign {name}".encode()
+        (staged / name).write_bytes(payload)
+        expected.append(name)
+        digest = release_assets.sha256_of(staged / name)
+        match mode:
+            case "matching":
+                _record(provenance / f"{name}.json", name, digest)
+            case "wrong-digest":
+                _record(provenance / f"{name}.json", name, "f" * 64)
+                is_every_record_matching = False
+            case "wrong-name":
+                _record(provenance / f"{name}.json", "other.whl", digest)
+                is_every_record_matching = False
+            case "missing":
+                is_every_record_matching = False
+    (staged / _STAGED_BUNDLE).write_bytes(b"bundle")
+
+    assert release_assets.staged_needing_provenance(_state(publish), staged) == sorted(
+        expected
+    ), "only foreign distributions may need a provenance record"
+    if is_every_record_matching:
+        release_assets.require_staged_provenance(_state(publish), staged, provenance)
+    else:
+        with pytest.raises(
+            release_assets.ReleaseAssetError,
+            match="verified original attestation",
+        ):
+            release_assets.require_staged_provenance(
+                _state(publish), staged, provenance
+            )
