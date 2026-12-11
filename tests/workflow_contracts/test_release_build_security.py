@@ -141,7 +141,10 @@ def test_only_github_release_jobs_may_write_contents() -> None:
         if _contents(typ.cast("dict[str, object]", document).get("permissions"))
         == "write"
     }
-    assert writers == {"draft-release", "publish-release"}, writers
+    assert writers == {"draft-release", "publish-release"}, (
+        "only draft-release and publish-release may hold contents: write; "
+        f"found {sorted(writers)}"
+    )
 
 
 def test_the_build_job_has_read_only_contents() -> None:

@@ -21,6 +21,7 @@ from pathlib import PurePath
 import pytest
 
 from tests.helpers.release_workflow import (
+    WORKFLOW,
     FakeRelease,
     fake_release,
     link_scripts,
@@ -28,6 +29,7 @@ from tests.helpers.release_workflow import (
     run_bash,
     step,
     step_script,
+    steps,
 )
 
 if typ.TYPE_CHECKING:
@@ -48,14 +50,40 @@ _PYPI_ONLY, _GITHUB_ONLY, _NEITHER, _BOTH = (
 _ARTEFACTS = (_PYPI_ONLY, _GITHUB_ONLY, _NEITHER, _BOTH)
 _DRAFT_STEP = "Note whether the release is a draft"
 _PROVENANCE_STEP = "Verify the staged assets' provenance"
-_PUBLISH_STEPS = (
-    _DRAFT_STEP,
-    "Fetch the PyPI index",
-    "List the release assets",
-    "Stage the assets the release lacks",
-    "Check the fetched PyPI bytes",
-    _PROVENANCE_STEP,
-)
+_UPLOAD_STEP = "Upload the assets the release lacks"
+
+
+def _declared_publish_steps() -> tuple[str, ...]:
+    """Return the steps ``publish-release`` declares, in workflow order."""
+    declared = tuple(
+        str(item.get("name")) for item in steps(WORKFLOW, "publish-release")
+    )
+    for required in (_DRAFT_STEP, _PROVENANCE_STEP, _UPLOAD_STEP):
+        assert required in declared, f"publish-release must declare {required!r}"
+    return declared
+
+
+def _steps_before_upload() -> tuple[str, ...]:
+    """Return the declared steps that run before the upload command.
+
+    Reading the order from the workflow means a YAML change that moves the
+    upload ahead of provenance verification changes what this module executes.
+
+    Returns
+    -------
+    tuple of str
+        The declared step names from the draft step up to the upload step.
+    """
+    declared = _declared_publish_steps()
+    provenance = declared.index(_PROVENANCE_STEP)
+    upload = declared.index(_UPLOAD_STEP)
+    assert provenance < upload, (
+        f"publish-release must verify staged provenance before {_UPLOAD_STEP!r}"
+    )
+    return declared[declared.index(_DRAFT_STEP) : upload]
+
+
+_PUBLISH_STEPS = _steps_before_upload()
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
@@ -163,7 +191,7 @@ def _publish_release(fake: FakeRelease, *, verify: bool = True) -> pth.Path:
     cwd, env = _job_directory(fake, "publish-release")
     for name in _PUBLISH_STEPS:
         _step("publish-release", name, cwd, env)
-    _step("publish-release", "Upload the assets the release lacks", cwd, env)
+    _step("publish-release", _UPLOAD_STEP, cwd, env)
     # The index is re-read after the upload, so the digest check sees PyPI's
     # state now rather than the copy fetched before anything was published.
     _step("publish-release", "Re-fetch the PyPI index", cwd, env)
@@ -371,13 +399,21 @@ def test_a_mismatched_attestation_blocks_the_upload(
     assert _PYPI_ONLY not in _holdings(fake.github), "do not upload foreign bytes"
 
 
+def test_the_workflow_declares_provenance_before_the_upload() -> None:
+    """The declared order keeps verification ahead of the upload step."""
+    declared = _declared_publish_steps()
+    assert declared.index(_PROVENANCE_STEP) < declared.index(_UPLOAD_STEP), (
+        "publish-release must verify staged provenance before the upload"
+    )
+
+
 def test_staged_pypi_bytes_are_verified_before_upload(fake: FakeRelease) -> None:
     """The original attestation is checked before the upload command runs."""
     _draft_and_publish_pypi(fake)
     cwd, env = _job_directory(fake, "publish-release")
     for name in _PUBLISH_STEPS:
         _step("publish-release", name, cwd, env)
-    _step("publish-release", "Upload the assets the release lacks", cwd, env)
+    _step("publish-release", _UPLOAD_STEP, cwd, env)
 
     calls = fake.calls("gh")
     verified = [
@@ -446,7 +482,7 @@ def test_a_rerun_after_success_uploads_nothing(fake: FakeRelease) -> None:
     env.update(FAKE_RELEASE_DRAFT="false")
     for name in _PUBLISH_STEPS:
         _step("publish-release", name, cwd, env)
-    _step("publish-release", "Upload the assets the release lacks", cwd, env)
+    _step("publish-release", _UPLOAD_STEP, cwd, env)
     _step("publish-release", "Re-fetch the PyPI index", cwd, env)
     _step("publish-release", "Check both destinations hold the same bytes", cwd, env)
     checks = [
@@ -604,7 +640,7 @@ def test_the_re_fetch_polls_past_a_cached_index(fake: FakeRelease) -> None:
     cwd, env = _job_directory(fake, "publish-release")
     for name in _PUBLISH_STEPS:
         _step("publish-release", name, cwd, env)
-    _step("publish-release", "Upload the assets the release lacks", cwd, env)
+    _step("publish-release", _UPLOAD_STEP, cwd, env)
     just_published = ",".join((_PYPI_ONLY, _NEITHER))
     # Index readings so far: one in `publish-pypi`, one at the start of this
     # job. The next response is the stale cache, the one after it is current.
@@ -640,7 +676,7 @@ def test_the_re_fetch_stays_bounded_when_the_index_never_catches_up(
     cwd, env = _job_directory(fake, "publish-release")
     for name in _PUBLISH_STEPS:
         _step("publish-release", name, cwd, env)
-    _step("publish-release", "Upload the assets the release lacks", cwd, env)
+    _step("publish-release", _UPLOAD_STEP, cwd, env)
     env = {
         **env,
         "FAKE_CURL_STALE_AFTER": "1",
@@ -730,7 +766,7 @@ def test_a_complete_rerun_uploads_nothing_even_though_it_staged_the_bundle(
     assert not list((cwd / "github-upload").iterdir()), (
         "a published release has nothing lacking, the bundle included"
     )
-    _step("publish-release", "Upload the assets the release lacks", cwd, env)
+    _step("publish-release", _UPLOAD_STEP, cwd, env)
 
     assert _holdings(fake.github) == before, "the bundle name must not be added again"
     uploads = [call for call in fake.calls("gh") if call[:2] == ["release", "upload"]]
@@ -759,7 +795,7 @@ def test_the_upload_step_refuses_a_staged_bundle_for_a_published_release(
         {**env, "FAKE_RELEASE_DRAFT": "false"},
     )
 
-    _step("publish-release", "Upload the assets the release lacks", cwd, env)
+    _step("publish-release", _UPLOAD_STEP, cwd, env)
 
     assert _holdings(fake.github) == before, "Release contract failed"
     uploads = [call for call in fake.calls("gh") if call[:2] == ["release", "upload"]]
