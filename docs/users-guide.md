@@ -874,6 +874,13 @@ The `@worker` decorator is optional and marks intent only.
 `WorkerController.start()` runs only the workers that the application passes to
 it. An undecorated async function works in the same way.
 
+`start()` forwards its keyword arguments to each worker, so worker-specific
+options are configured at the call site during application startup. Prefer
+keyword-only parameters, and validate policy values in a synchronous factory so
+`start()` rejects an invalid configuration before it creates the worker's task.
+The reference example's `announcement_worker` in section 11 demonstrates this
+with its `send_timeout`, `restart_delay`, and `sleep` options.
+
 ## 10. Testing Toolkit
 
 - **WebSocketTestClient** – Real websocket client powered by `websockets`,
@@ -988,6 +995,62 @@ with code `1000`, `before_disconnect` runs before `on_disconnect`, which
 removes the connection and records `session.closed`. The app exposes its
 container as `app.reference_services` for access to the audit trail,
 repository, and connection manager.
+
+Announcement delivery is best effort, and each broadcast uses the room
+membership captured at broadcast time. A recipient that has already
+disconnected makes `broadcast_to_room` re-raise
+`falcon.WebSocketDisconnected` — directly for a single recipient, or grouped
+when several fail. Each send is also bounded by a timeout, so a recipient that
+stops accepting frames cannot stall the shared consumer. The worker logs these
+expected delivery failures at debug level and keeps consuming, so the remaining
+recipients still receive the announcement and later announcements still reach
+their workspaces.
+
+Other failures are treated as unexpected. The worker logs them with a traceback
+and restarts its consuming loop after a fixed delay. An event that was dequeued
+when such a failure occurred is dropped rather than replayed. Cancellation
+propagates, so lifespan shutdown through `WorkerController.stop()` stops the
+worker cleanly. Applications that need stronger delivery guarantees should
+adapt this policy to their own requirements.
+
+The worker takes its policy as keyword-only options, passed through
+`WorkerController.start()`:
+
+| Option          | Default                      | Meaning                                                          |
+| --------------- | ---------------------------- | ---------------------------------------------------------------- |
+| `send_timeout`  | `5.0` seconds                | Upper bound on every recipient send.                             |
+| `restart_delay` | `1.0` seconds                | Pause before restarting after an unexpected failure.             |
+| `sleep`         | `asyncio.sleep`              | Awaitable used for the restart delay; injectable for tests.      |
+| `observer`      | `NullAnnouncementObserver()` | Optional telemetry sink; the default discards every observation. |
+| `clock`         | `time.monotonic`             | Clock for queue-to-delivery durations; inject the feed's clock.  |
+
+`send_timeout` must be positive and finite; `NaN`, zero, and infinities are
+rejected because they would disable the per-send deadline. `restart_delay` must
+be finite and non-negative; zero restarts immediately. An invalid value raises
+`ValueError` from `WorkerController.start()` before the worker task is created,
+so a misconfigured policy fails startup instead of silently disabling delivery
+or supervision.
+
+Observation is optional and backend-agnostic. Pass an object implementing
+`AnnouncementObserver` to receive one `announcement.consume` span around the
+wait for the next feed event, and one `announcement.deliver` span for every
+dequeued announcement. The delivery span covers the room snapshot and every
+send, so it is also emitted for an empty room and for a snapshot failure.
+`announcement.queue_to_delivery` records the duration from the feed's enqueue
+timestamp to delivery completion, once per dequeued announcement, including an
+empty room or a failed delivery; it excludes idle time before publication.
+Delivery failures are counted per affected recipient with the bounded outcome
+`disconnected` or `timeout`, so one recipient whose send raises a group of two
+disconnects counts once. An `announcement.events.dropped` count is emitted only
+when an event had been dequeued and its delivery was abandoned. Restarts are
+counted with `announcement.worker.restarts`.
+
+Observations never include workspace identifiers, connection identifiers,
+payloads, or exception values; a span always finishes without receiving the
+worker's exception or traceback. An observer method that raises `Exception` is
+logged at debug level and never affects delivery or supervision.
+`BaseException` subclasses, including cancellation, propagate and are never
+swallowed.
 
 The live pytest-bdd feature verifies the full journey, including
 `workspace.loaded`, `project.loaded`, `session.open`, `message.received`,

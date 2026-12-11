@@ -886,6 +886,94 @@ entire process explicit and testable. Unhandled exceptions in
 `announcement_worker` will propagate and terminate the server, preventing
 silent failures.
 
+#### 3.8.4. Reference Worker Delivery and Supervision Policy
+
+The library provides no supervision, timeout, or delivery policy of its own.
+`WorkerController` starts and stops tasks, and `stop()` reports a worker that
+ended with an exception; retry, backoff, and failure classification belong to
+the application. The reference application demonstrates one complete policy so
+that the extension point is concrete rather than aspirational. Its
+`announcement_worker` makes these decisions:
+
+1. **Best-effort delivery.** An announcement is broadcast once to the room
+   membership captured at broadcast time. Nothing is buffered, replayed, or
+   retried, so the worker adds no durability guarantee to the feed's own.
+
+2. **Per-recipient isolation.** The worker resolves the room once and sends to
+   every recipient concurrently, applying `asyncio.wait_for` with the
+   configured deadline to each send and collecting every failure before
+   classifying it. A single disconnected or unresponsive recipient therefore
+   cannot prevent the remaining recipients from receiving the frame.
+
+3. **Expected failures are absorbed.** `falcon.WebSocketDisconnected` and send
+   timeouts describe ordinary recipient churn, not a worker defect. Both are
+   counted per affected recipient, logged at DEBUG with the affected count, and
+   the consuming loop continues. Nested `BaseExceptionGroup` leaves are reduced
+   to a set of outcomes for each recipient, so a recipient that reports its own
+   group of expected failures stays an expected delivery failure and counts
+   once. A mixed result still re-raises any unexpected failure after the
+   expected ones have been counted, and non-`Exception` leaves such as
+   cancellation are re-raised.
+
+4. **Backend failures are not recipient failures.** Room membership is resolved
+   through `connections()` and the same snapshot feeds every send, so there is
+   no second backend snapshot taken inside a recipient-failure handler. A
+   backend error while listing recipients is a defect in the worker's
+   dependencies and propagates to the supervising loop instead of being
+   mistaken for a recipient that stopped accepting frames.
+
+5. **Unexpected failures restart the loop.** Any other exception is logged with
+   `logger.exception`, preserving the traceback, and the consuming loop
+   restarts after a fixed `restart_delay` (one second by default). The delay is
+   not a backoff: the reference application favours prompt recovery and leaves
+   adaptive retry to applications that need it.
+
+6. **The in-flight event is dropped.** When an unexpected failure occurs, the
+   event already dequeued is abandoned rather than replayed. Replaying would
+   require acknowledgement and deduplication semantics that the feed does not
+   provide; dropping keeps the consumer simple and matches the best-effort
+   contract.
+
+7. **Shutdown remains orderly.** The inner loop does not catch
+   `BaseException`, so `CancelledError` propagates and
+   `WorkerController.stop()` returns cleanly during lifespan shutdown. Only
+   `Exception` triggers a restart.
+
+8. **Policy is validated at startup.** `announcement_worker` is a synchronous
+   factory that validates `send_timeout` (positive and finite) and
+   `restart_delay` (finite and non-negative) before returning the coroutine, so
+   `WorkerController.start()` raises `ValueError` during application startup
+   rather than failing on the first announcement. `send_timeout` defaults to
+   5.0 seconds and `restart_delay` to 1.0 second; tests inject `sleep` to
+   record the delay without waiting.
+
+9. **Observation is optional and bounded.** The library remains
+   telemetry-agnostic: it has no metrics or tracing dependency, and adding one
+   would impose a backend on every application. The reference application
+   instead defines an `AnnouncementObserver` protocol in
+   `examples/reference_app/observability.py` and accepts one as an optional
+   worker option. The default `NullAnnouncementObserver` discards every
+   observation. A host adapter can emit an `announcement.consume` span around
+   the wait for the next feed event, and an `announcement.deliver` span for
+   every dequeued announcement. The delivery span covers the room snapshot and
+   every send, so it is emitted for an empty room and for a snapshot failure.
+   `announcement.queue_to_delivery` records the duration from the feed's
+   enqueue timestamp to delivery completion, once per dequeued announcement,
+   including an empty room or a failed delivery; it excludes idle time before
+   publication. The feed and the worker share one injected
+   `clock: Callable[[], float]`, defaulting to `time.monotonic`. Delivery
+   failures are counted per affected recipient with the bounded outcomes
+   `disconnected` and `timeout`; `announcement.events.dropped` is counted only
+   after a successful dequeue whose delivery was abandoned, and
+   `announcement.worker.restarts` counts loop restarts. No observation carries
+   a workspace or connection identifier, payload, or exception value, and span
+   exits never receive the worker's exception or traceback. Observer methods
+   that raise `Exception` are isolated: a telemetry failure is logged at DEBUG
+   and cannot change delivery or supervision. `BaseException` subclasses,
+   including cancellation, propagate and are never swallowed. The worker keeps
+   its separate DEBUG messages for disconnects and timeouts and its ERROR
+   record with a traceback for unexpected failures.
+
 ### 3.9. API Overview
 
 The following table summarizes the key components of the proposed

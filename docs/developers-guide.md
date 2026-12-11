@@ -29,6 +29,78 @@ remains telemetry-agnostic. It propagates the original startup exception to the
 application startup caller, leaving application-specific logging and metrics to
 the lifespan owner.
 
+The controller does not supervise a worker that fails while running: that task
+ends and `stop()` reports the exception. The reference example opts in to its
+own supervision instead. Its `announcement_worker` isolates expected recipient
+delivery failures, and restarts its consuming loop after unexpected failures
+while logging the traceback. Failures the worker handles this way no longer
+surface at `stop()`; cancellation still propagates, so `stop()` returns cleanly
+on lifespan shutdown.
+
+The worker's policy is explicit and keyword-only, forwarded by
+`WorkerController.start()`:
+
+- `send_timeout: float = 5.0` bounds each recipient send through
+  `asyncio.wait_for`, so one unresponsive recipient cannot stall delivery to
+  the rest.
+- `restart_delay: float = 1.0` is the pause between an unexpected failure and
+  the restarted loop. It is a fixed delay, not a backoff.
+- `sleep: Callable[[float], Awaitable[None]] = asyncio.sleep` supplies that
+  delay; tests replace it to avoid wall-clock waits.
+- `observer: AnnouncementObserver = NullAnnouncementObserver()` receives spans
+  and bounded counters. `examples/reference_app/observability.py` defines the
+  protocol, the no-op default, and the fixed span and outcome names.
+- `clock: Callable[[], float] = time.monotonic` measures
+  enqueue-to-delivery durations. `AnnouncementFeed` takes the same clock and
+  timestamps each publish with it; inject one clock into both so the recorded
+  duration shares a time base.
+
+`announcement_worker` is a synchronous factory: it validates the policy and
+only then returns the consuming coroutine. `WorkerController.start()` therefore
+raises `ValueError` for a non-positive or non-finite `send_timeout`, or a
+negative or non-finite `restart_delay`, before any task exists.
+
+Expected recipient failures — `falcon.WebSocketDisconnected` and send timeouts
+— are absorbed by `_send_announcement` and logged at DEBUG with a count.
+`_deliver_announcement` resolves room membership once through `connections()`
+and sends to that single snapshot, so there is no second backend snapshot that
+could fail inside the recipient-failure handler: a backend failure while
+listing recipients propagates to the supervising loop instead of being counted
+as a recipient failure. Every send is attempted before failures are classified,
+and a mixed result still re-raises unexpected failures after counting the
+expected ones.
+
+Unexpected failures are logged with `logger.exception` and restart the loop. An
+announcement dequeued at the moment of an unexpected failure is dropped, not
+replayed: the reference application treats delivery as best effort and does not
+buffer for retry. Observation is optional and never authoritative:
+`announcement.consume` spans only the wait for the next feed event;
+`announcement.deliver` covers the room snapshot and every send, so it is
+emitted for every dequeued announcement, including an empty room or a snapshot
+failure. `announcement.queue_to_delivery` records the duration from the
+`AnnouncementFeed` enqueue timestamp to delivery completion, once per dequeued
+announcement, including an empty room or a failed delivery; it excludes idle
+time before publication. Delivery failures are counted per affected recipient
+by the bounded outcomes `disconnected` and `timeout`, a dropped event is
+counted only after a successful dequeue whose delivery was abandoned, and
+restarts have their own counter. Observer methods that raise `Exception` are
+isolated: a telemetry fault is logged at DEBUG and cannot change delivery or
+supervision. `BaseException` subclasses, including cancellation, propagate and
+are never swallowed. Spans finish without the worker's exception or traceback,
+and no observation carries a workspace or connection identifier, payload, or
+exception value.
+
+Dequeue, delivery, and supervision share one coroutine. A restart therefore
+reuses the injected feed, connection manager, clock, and policy without any
+re-registration; splitting supervision out would duplicate the retry loop or
+require a second controller, so the coupling is deliberate.
+
+`_failure_outcomes` walks each recipient's nested `BaseExceptionGroup` leaves
+and reduces them to a set of bounded outcomes, so a recipient that reports its
+own group of disconnects or timeouts remains an expected delivery failure and
+counts once, while an unexpected leaf in the same group is supervised.
+Non-`Exception` leaves such as cancellation are re-raised.
+
 ## WebSocket session lifecycle
 
 `WebSocketRouter.on_websocket()` negotiates the connection and runs the accepted
