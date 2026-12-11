@@ -77,9 +77,7 @@ def _steps_before_upload() -> tuple[str, ...]:
     declared = _declared_publish_steps()
     provenance = declared.index(_PROVENANCE_STEP)
     upload = declared.index(_UPLOAD_STEP)
-    assert provenance < upload, (
-        f"publish-release must verify staged provenance before {_UPLOAD_STEP!r}"
-    )
+    assert provenance < upload, "provenance must be verified before the upload"
     return declared[declared.index(_DRAFT_STEP) : upload]
 
 

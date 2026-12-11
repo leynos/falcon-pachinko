@@ -336,9 +336,9 @@ def test_a_failed_wheel_stage_names_the_stage_and_exit_status(
         build_release(pathlib.Path("dist"), recipe=_recipe(workspace, fake_build))
 
     annotation = capsys.readouterr().err
-    assert "wheel-2" in annotation, "the annotation must name the failed stage"
-    assert "failed" in annotation, "the annotation must record the outcome"
-    assert "exit status 3" in annotation, "the annotation must carry the status"
+    expected = ("wheel-2", "failed", "exit status 3")
+    missing = [text for text in expected if text not in annotation]
+    assert not missing, f"the annotation lacks {missing}: {annotation!r}"
 
 
 def test_main_reports_a_refusal(

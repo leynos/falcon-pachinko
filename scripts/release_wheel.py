@@ -97,7 +97,6 @@ class BuildRunner(typ.Protocol):
         workspace: pathlib.Path,
     ) -> None:
         """Run the build, raising on a non-zero exit status."""
-        ...  # pragma: no cover - a protocol declaration
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -267,6 +266,11 @@ def clear_build_state(workspace: pathlib.Path) -> None:
         shutil.rmtree(egg_info, ignore_errors=True)
 
 
+#: The production process boundary, resolved once so ``main`` keeps a
+#: reference rather than calling constructors in its parameter defaults.
+DEFAULT_ADAPTERS = BuildAdapters(run_build, clear_build_state)
+
+
 def compare_wheels(first: pathlib.Path, second: pathlib.Path) -> str:
     """Require two independently built wheels to be identical.
 
@@ -343,9 +347,8 @@ def _run_stage(stage: str, arguments: tuple[str, ...], *, recipe: BuildRecipe) -
         elapsed = time.perf_counter() - started
         print(f"::error::{stage} failed in {elapsed:.3f}s: {error}", file=sys.stderr)
         raise
-    else:
-        elapsed = time.perf_counter() - started
-        print(f"::notice::{stage} succeeded in {elapsed:.3f}s", file=sys.stderr)
+    elapsed = time.perf_counter() - started
+    print(f"::notice::{stage} succeeded in {elapsed:.3f}s", file=sys.stderr)
 
 
 def build_release(output_dir: pathlib.Path, *, recipe: BuildRecipe) -> str:
@@ -413,7 +416,7 @@ def main(
     *,
     workspace: pathlib.Path = REPO_ROOT,
     environ: cabc.Mapping[str, str] | None = None,
-    adapters: BuildAdapters = BuildAdapters(run_build, clear_build_state),
+    adapters: BuildAdapters = DEFAULT_ADAPTERS,
 ) -> int:
     """Build the release wheel twice and report the shared digest.
 
