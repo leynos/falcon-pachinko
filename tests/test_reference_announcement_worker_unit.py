@@ -526,7 +526,11 @@ async def test_configured_timeout_reaches_the_per_send_deadline(
     controller: WorkerController,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The configured deadline value must reach ``asyncio.wait_for`` unchanged."""
+    """Check that the configured deadline reaches ``asyncio.wait_for`` unchanged.
+
+    This is an implementation check for argument forwarding. The behavioural
+    deadline regression is ``test_configured_send_timeout_cancels_the_blocked_send``.
+    """
     feed = AnnouncementFeed()
     conn_mgr = WebSocketConnectionManager()
     started = asyncio.Event()

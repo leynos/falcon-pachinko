@@ -234,9 +234,18 @@ class Announcement:
 class AnnouncementFeed:
     """Async queue used by workers to broadcast state changes."""
 
-    def __init__(self) -> None:
-        """Create the unbounded queue that carries workspace announcements."""
+    def __init__(
+        self,
+        clock: cabc.Callable[[], float] = time.monotonic,
+    ) -> None:
+        """Create the unbounded queue with its announcement timestamp clock."""
         self._queue: asyncio.Queue[Announcement] = asyncio.Queue()
+        self._clock = clock
+
+    @property
+    def clock(self) -> cabc.Callable[[], float]:
+        """The monotonic clock used to timestamp published announcements."""
+        return self._clock
 
     async def publish(self, workspace_id: str, payload: dict[str, object]) -> None:
         """Publish ``payload`` for ``workspace_id`` subscribers."""
@@ -244,7 +253,7 @@ class AnnouncementFeed:
             Announcement(
                 workspace_id=workspace_id,
                 payload=payload,
-                enqueued_at=time.monotonic(),
+                enqueued_at=self._clock(),
             )
         )
 

@@ -22,12 +22,14 @@ from examples.reference_app.workers import announcement_worker
 from falcon_pachinko.websocket import WebSocketConnectionManager
 from falcon_pachinko.workers import WorkerController
 from tests._reference_worker_support import (
+    EVENT_WAIT_TIMEOUT,
     RESTART_DELAY,
     SEND_TIMEOUT,
     WORKER_LOGGER,
     FailingObserver,
     RecordingObserver,
     RecordingSleep,
+    ScriptedClock,
     debug_messages,
     error_records,
     register,
@@ -45,6 +47,39 @@ from tests._stubs import (
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+
+
+class _ObserverAbort(BaseException):
+    """BaseException raised by the aborting observer."""
+
+
+class _AbortingObserver:
+    """Observer whose restart hook raises a BaseException."""
+
+    @staticmethod
+    def span(operation: str) -> contextlib.AbstractContextManager[None]:
+        """Return a no-op span."""
+        del operation
+        return contextlib.nullcontext()
+
+    @staticmethod
+    def record_delivery_failure(outcome: str, count: int) -> None:
+        """Discard a delivery-failure count."""
+        del outcome, count
+
+    @staticmethod
+    def record_dropped_event() -> None:
+        """Discard a dropped-event count."""
+
+    @staticmethod
+    def record_restart() -> None:
+        """Raise a BaseException to prove that it propagates."""
+        raise _ObserverAbort
+
+    @staticmethod
+    def record_queue_to_delivery(seconds: float) -> None:
+        """Discard an enqueue-to-delivery duration."""
+        del seconds
 
 
 class _FailingFeed:
@@ -85,7 +120,8 @@ async def test_observer_records_bounded_delivery_observations(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Delivery failures must reach the observer with fixed labels and counts."""
-    feed = AnnouncementFeed()
+    clock = ScriptedClock(100.0)
+    feed = AnnouncementFeed(clock=clock)
     conn_mgr = WebSocketConnectionManager()
     observer = RecordingObserver()
     atlas_received = asyncio.Event()
@@ -99,6 +135,11 @@ async def test_observer_records_bounded_delivery_observations(
     )
     await register(conn_mgr, "zephyr-healthy", zephyr_healthy, "zephyr")
 
+    await feed.publish("atlas", {"seq": 1})
+    await feed.publish("atlas", {"seq": 2})
+    await feed.publish("zephyr", {"seq": 3})
+    clock.now = 110.0
+
     caplog.set_level(logging.DEBUG, logger=WORKER_LOGGER)
     await controller.start(
         announcement_worker,
@@ -107,10 +148,8 @@ async def test_observer_records_bounded_delivery_observations(
         send_timeout=SEND_TIMEOUT,
         restart_delay=RESTART_DELAY,
         observer=observer,
+        clock=clock,
     )
-    await feed.publish("atlas", {"seq": 1})
-    await feed.publish("atlas", {"seq": 2})
-    await feed.publish("zephyr", {"seq": 3})
 
     await wait_for_event(atlas_received, "atlas announcements")
     await wait_for_event(zephyr_received, "the zephyr announcement")
@@ -125,11 +164,9 @@ async def test_observer_records_bounded_delivery_observations(
     assert observer.spans == [CONSUME_SPAN, DELIVER_SPAN] * 3, (
         "each announcement must produce one consume span and one delivery span"
     )
-    assert len(observer.latencies) == 3, (
-        "each dequeued announcement must record one enqueue-to-delivery duration"
-    )
-    assert all(latency >= 0 for latency in observer.latencies), (
-        "an enqueue-to-delivery duration cannot be negative"
+    assert observer.latencies == [10.0, 10.0, 10.0], (
+        "each dequeued announcement must report the exact enqueue-to-delivery "
+        "duration measured with the injected clock"
     )
 
 
@@ -257,27 +294,34 @@ async def test_empty_room_still_emits_a_delivery_span(
     controller: WorkerController,
 ) -> None:
     """An announcement with no recipients must still close a delivery span."""
-    feed = AnnouncementFeed()
+    clock = ScriptedClock(50.0)
+    feed = AnnouncementFeed(clock=clock)
     conn_mgr = WebSocketConnectionManager()
     observer = RecordingObserver()
     zephyr_received = asyncio.Event()
     zephyr_healthy = SignallingWebSocket(expected=1, received=zephyr_received)
     await register(conn_mgr, "zephyr-healthy", zephyr_healthy, "zephyr")
 
+    await feed.publish("atlas", {"seq": 1})
+    await feed.publish("zephyr", {"seq": 2})
+    clock.now = 57.5
+
     await controller.start(
         announcement_worker,
         conn_mgr=conn_mgr,
         announcement_feed=feed,
         observer=observer,
+        clock=clock,
     )
-    await feed.publish("atlas", {"seq": 1})
-    await feed.publish("zephyr", {"seq": 2})
 
     await wait_for_event(zephyr_received, "the zephyr announcement")
     await controller.stop()
 
     assert observer.spans == [CONSUME_SPAN, DELIVER_SPAN] * 2, (
         "an empty room must still produce a delivery span for its announcement"
+    )
+    assert observer.latencies == [7.5, 7.5], (
+        "an empty room must still report the exact enqueue-to-delivery duration"
     )
 
 
@@ -287,7 +331,8 @@ async def test_snapshot_failure_emits_delivery_span_and_drops_event(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A snapshot failure must still close a delivery span and count the drop."""
-    feed = AnnouncementFeed()
+    clock = ScriptedClock(100.0)
+    feed = AnnouncementFeed(clock=clock)
     backend = SnapshotTimeoutBackend()
     conn_mgr = WebSocketConnectionManager(backend)
     observer = RecordingObserver()
@@ -295,6 +340,10 @@ async def test_snapshot_failure_emits_delivery_span_and_drops_event(
     zephyr_healthy = SignallingWebSocket(expected=1, received=zephyr_received)
     await register(conn_mgr, "zephyr-healthy", zephyr_healthy, "zephyr")
     sleep = RecordingSleep()
+
+    await feed.publish("atlas", {"seq": 1})
+    await feed.publish("zephyr", {"seq": 2})
+    clock.now = 105.0
 
     caplog.set_level(logging.DEBUG, logger=WORKER_LOGGER)
     await controller.start(
@@ -304,9 +353,8 @@ async def test_snapshot_failure_emits_delivery_span_and_drops_event(
         restart_delay=RESTART_DELAY,
         sleep=sleep,
         observer=observer,
+        clock=clock,
     )
-    await feed.publish("atlas", {"seq": 1})
-    await feed.publish("zephyr", {"seq": 2})
 
     await wait_for_event(zephyr_received, "delivery after the snapshot recovered")
     await controller.stop()
@@ -316,8 +364,8 @@ async def test_snapshot_failure_emits_delivery_span_and_drops_event(
     )
     assert observer.dropped == 1, "the dequeued event must count as dropped"
     assert observer.restarts == 1, "the snapshot failure must restart the loop"
-    assert len(observer.latencies) == 2, (
-        "a failed delivery must still record an enqueue-to-delivery duration"
+    assert observer.latencies == [5.0, 5.0], (
+        "a failed delivery must report the exact enqueue-to-delivery duration"
     )
     errors = error_records(caplog)
     assert len(errors) == 1, "the snapshot failure must be reported once"
@@ -373,6 +421,36 @@ async def test_grouped_leaves_count_one_recipient_per_outcome(
     )
     assert error_records(caplog) == [], (
         "grouped expected leaves must not be logged as errors"
+    )
+
+
+@pytest.mark.asyncio
+async def test_base_exception_from_observer_propagates(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """BaseException subclasses must propagate instead of being isolated."""
+    feed = AnnouncementFeed()
+    conn_mgr = WebSocketConnectionManager()
+    await register(conn_mgr, "atlas-failing", AlwaysFailingWebSocket(), "atlas")
+    sleep = RecordingSleep()
+    ctrl = WorkerController()
+    task = await start_worker(
+        ctrl,
+        conn_mgr,
+        feed,
+        restart_delay=RESTART_DELAY,
+        sleep=sleep,
+        observer=_AbortingObserver(),
+    )
+    await feed.publish("atlas", {"seq": 1})
+
+    with pytest.raises(_ObserverAbort):
+        await asyncio.wait_for(task, timeout=EVENT_WAIT_TIMEOUT)
+    # WorkerController.stop() surfaces only Exception, so the BaseException
+    # ends the task without becoming a lifecycle error.
+    await ctrl.stop()
+    assert len(error_records(caplog)) == 1, (
+        "the delivery failure must still be reported before the observer aborts"
     )
 
 

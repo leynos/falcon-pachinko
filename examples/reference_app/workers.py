@@ -62,6 +62,7 @@ class _DeliveryPolicy:
     restart_delay: float
     sleep: cabc.Callable[[float], cabc.Awaitable[None]] = asyncio.sleep
     observer: AnnouncementObserver = _NULL_OBSERVER
+    clock: cabc.Callable[[], float] = time.monotonic
 
 
 class _AnnouncementDeliveryError(Exception):
@@ -298,7 +299,13 @@ async def _run_announcement_worker(
     announcement_feed: AnnouncementFeed,
     policy: _DeliveryPolicy,
 ) -> None:
-    """Consume announcements, restarting the loop after unexpected failures."""
+    """Consume announcements, restarting the loop after unexpected failures.
+
+    Dequeue, delivery, and supervision stay in one coroutine so a restart
+    reuses the injected feed, connection manager, and policy without any
+    re-registration. Splitting supervision out would duplicate the retry loop
+    or require a second controller, so the coupling is deliberate.
+    """
     while True:
         event_dequeued = False
         try:
@@ -319,7 +326,7 @@ async def _run_announcement_worker(
                 # and the delivery attempt, and excludes time before publish.
                 _observe(
                     policy.observer.record_queue_to_delivery,
-                    time.monotonic() - announcement.enqueued_at,
+                    policy.clock() - announcement.enqueued_at,
                 )
         except Exception:
             # This consumer serves every workspace, so any escaping delivery
@@ -346,6 +353,7 @@ def announcement_worker(  # ruff: ignore[too-many-arguments] - delivery and supe
     restart_delay: float = _RESTART_DELAY_SECONDS,
     sleep: cabc.Callable[[float], cabc.Awaitable[None]] = asyncio.sleep,
     observer: AnnouncementObserver = _NULL_OBSERVER,
+    clock: cabc.Callable[[], float] = time.monotonic,
 ) -> cabc.Coroutine[object, object, None]:
     """Broadcast feed updates to everyone listening within a workspace.
 
@@ -382,7 +390,11 @@ def announcement_worker(  # ruff: ignore[too-many-arguments] - delivery and supe
         tests observe the delay without waiting for it.
     observer : AnnouncementObserver, optional
         Telemetry sink for spans and bounded counters. The default discards
-        every observation; observer failures never affect delivery.
+        every observation. Observer methods that raise ``Exception`` are
+        isolated; ``BaseException`` subclasses propagate.
+    clock : Callable[[], float], optional
+        Monotonic clock used to measure enqueue-to-delivery durations. Inject
+        the same clock as the feed so recorded durations share one time base.
 
     Returns
     -------
@@ -398,5 +410,6 @@ def announcement_worker(  # ruff: ignore[too-many-arguments] - delivery and supe
             restart_delay=restart_delay,
             sleep=sleep,
             observer=observer,
+            clock=clock,
         ),
     )

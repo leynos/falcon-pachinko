@@ -26,6 +26,19 @@ DEADLINE_UPPER_BOUND = 0.9
 WORKER_LOGGER = "examples.reference_app.workers"
 
 
+class ScriptedClock:
+    """Controllable monotonic clock for exact latency assertions."""
+
+    def __init__(self, now: float = 0.0) -> None:
+        """Initialise the clock at ``now``."""
+        self.now = now
+
+    # pylint: disable-next=trivial-attribute-wrapper  # returning the scripted time is this stub's entire purpose
+    def __call__(self) -> float:
+        """Return the scripted time."""
+        return self.now
+
+
 class RecordingSleep:
     """Stand-in for ``asyncio.sleep`` that records the requested delays."""
 
