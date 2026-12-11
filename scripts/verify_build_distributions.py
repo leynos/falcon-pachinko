@@ -31,12 +31,12 @@ class DistributionCountError(DistributionVerificationError):
         )
 
 
-class UnexpectedFilesError(DistributionVerificationError):
-    """A directory holds a file other than the expected pair."""
+class UnexpectedEntriesError(DistributionVerificationError):
+    """A directory holds an entry other than the expected pair."""
 
     def __init__(self, directory: pathlib.Path, names: tuple[str, ...]) -> None:
         """Build the exception message."""
-        super().__init__(f"{directory} holds unexpected files: {', '.join(names)}")
+        super().__init__(f"{directory} holds unexpected entries: {', '.join(names)}")
 
 
 class DistributionNameMismatchError(DistributionVerificationError):
@@ -123,10 +123,10 @@ def single_distribution(
     return matches[0]
 
 
-def _reject_unexpected_files(
+def _reject_unexpected_entries(
     directory: pathlib.Path, expected: tuple[pathlib.Path, pathlib.Path]
 ) -> None:
-    """Refuse a directory that holds a file other than the expected pair.
+    """Refuse a directory that holds an entry other than the expected pair.
 
     Parameters
     ----------
@@ -137,19 +137,17 @@ def _reject_unexpected_files(
 
     Raises
     ------
-    UnexpectedFilesError
-        If the directory holds any other regular file.
+    UnexpectedEntriesError
+        If the directory holds any other entry, including a directory or a
+        symlink. A non-file entry would otherwise slip through a file-only
+        check even though this gate requires exactly the reported pair.
     """
     allowed = {path.name for path in expected}
     unexpected = tuple(
-        sorted(
-            path.name
-            for path in directory.iterdir()
-            if path.is_file() and path.name not in allowed
-        )
+        sorted(path.name for path in directory.iterdir() if path.name not in allowed)
     )
     if unexpected:
-        raise UnexpectedFilesError(directory, unexpected)
+        raise UnexpectedEntriesError(directory, unexpected)
 
 
 def _check_identity(
@@ -202,7 +200,7 @@ def verify(
     """
     wheel_path = single_distribution(directory, "*.whl", "wheel")
     sdist_path = single_distribution(directory, "*.tar.gz", "source distribution")
-    _reject_unexpected_files(directory, (wheel_path, sdist_path))
+    _reject_unexpected_entries(directory, (wheel_path, sdist_path))
     _check_identity(wheel_path, wheel, "wheel")
     _check_identity(sdist_path, sdist, "source distribution")
 

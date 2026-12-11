@@ -95,6 +95,28 @@ def test_a_different_digest_is_refused(publish_dir: pathlib.Path) -> None:
         )
 
 
+def test_a_different_sdist_name_is_refused(publish_dir: pathlib.Path) -> None:
+    """A renamed sdist is not the artefact the build job measured."""
+    directory = publish_dir
+    with pytest.raises(DistributionVerificationError, match="expected"):
+        verify(
+            directory,
+            wheel=_identity(directory / WHEEL),
+            sdist=DistributionIdentity("other.tar.gz", sha256_of(directory / SDIST)),
+        )
+
+
+def test_a_different_sdist_digest_is_refused(publish_dir: pathlib.Path) -> None:
+    """The sdist's bytes are checked even when its name matches."""
+    directory = publish_dir
+    with pytest.raises(DistributionVerificationError, match="sha256"):
+        verify(
+            directory,
+            wheel=_identity(directory / WHEEL),
+            sdist=DistributionIdentity(SDIST, "0" * 64),
+        )
+
+
 def test_an_extra_distribution_is_refused(publish_dir: pathlib.Path) -> None:
     """A second wheel means the directory is not the reviewed build."""
     directory = publish_dir
@@ -107,7 +129,15 @@ def test_an_unexpected_file_is_refused(publish_dir: pathlib.Path) -> None:
     """A non-distribution beside the pair is also a handoff failure."""
     directory = publish_dir
     (directory / "notes.txt").write_text("unexpected", encoding="utf-8")
-    with pytest.raises(DistributionVerificationError, match="unexpected files"):
+    with pytest.raises(DistributionVerificationError, match="unexpected entries"):
+        _verify(directory)
+
+
+def test_an_unexpected_directory_is_refused(publish_dir: pathlib.Path) -> None:
+    """A directory beside the pair is an entry this gate did not expect."""
+    directory = publish_dir
+    (directory / "notes").mkdir()
+    with pytest.raises(DistributionVerificationError, match="unexpected entries"):
         _verify(directory)
 
 
