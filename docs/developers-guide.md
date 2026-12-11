@@ -378,6 +378,12 @@ requirements. Those are pinned exactly in `pyproject.toml` and hash-bound in
 `build-constraints.txt`; see the release workflow guide's
 [build requirements and credentials](release-workflow.md#build-requirements-and-credentials).
 
+`make update-build-constraints` regenerates `build-constraints.txt` from the
+exact pins in `[build-system].requires`; run it when a backend pin changes and
+commit the regenerated file with the pin update. `make test-release-security`
+runs the contracts that keep the build hash-bound and the build job free of
+publication authority.
+
 Tool environments are separate as well. `uv tool run` and `uv run --no-project`
 do not use the project lock. A future `uvx cibuildwheel` invocation would have
 its own tool environment; the current release workflow does not use it. Pins
