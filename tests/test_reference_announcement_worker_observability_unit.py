@@ -243,6 +243,9 @@ async def test_dropped_event_not_counted_when_dequeue_fails(
     assert observer.dropped == 0, (
         "no event was dequeued, so no dropped event may be counted"
     )
+    assert not observer.latencies, (
+        "no event reached delivery, so no duration may be recorded"
+    )
     assert observer.restarts == 1, "the feed failure must still restart the loop"
     assert len(error_records(caplog)) == 1, (
         "the feed failure must be reported exactly once"
@@ -313,6 +316,9 @@ async def test_snapshot_failure_emits_delivery_span_and_drops_event(
     )
     assert observer.dropped == 1, "the dequeued event must count as dropped"
     assert observer.restarts == 1, "the snapshot failure must restart the loop"
+    assert len(observer.latencies) == 2, (
+        "a failed delivery must still record an enqueue-to-delivery duration"
+    )
     errors = error_records(caplog)
     assert len(errors) == 1, "the snapshot failure must be reported once"
     assert errors[0].exc_info is not None, (
