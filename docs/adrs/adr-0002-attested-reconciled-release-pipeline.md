@@ -155,3 +155,28 @@ to issue #230, which depends on the repository's lock-file decision in
 [issue #209](https://github.com/leynos/falcon-pachinko/issues/209). This ADR
 records the artefact handoff and privilege separation that let publication
 consume attested bytes without resolving build requirements again.
+
+## Addendum (2026-12-11): delivered build constraints
+
+[Issue #230](https://github.com/leynos/falcon-pachinko/issues/230) delivered
+the build-side decisions this ADR deferred. It does not change the publication
+decisions above.
+
+- `[build-system].requires` pins the isolated PEP 517 backend to exact
+  releases, and `build-constraints.txt` records every transitive build
+  requirement with its SHA-256 digest. `make release-wheel` passes that file
+  with `--require-build-hashes` and `--no-cache`, and refuses an inherited
+  `UV_NO_BUILD_ISOLATION`, so uv cannot resolve or reuse an unlisted backend
+  distribution.
+- `make release-wheel` builds the sdist once, builds its wheel twice, and
+  compares the two wheels' SHA-256 digests. `SOURCE_DATE_EPOCH` comes from the
+  commit timestamp.
+- The build runs in the `build-wheels` job, which holds `contents: read` only.
+  The job reports the distribution names and digests, and attestation and
+  publication verify them before use.
+- Publication verifies every staged file that is not this run's build against
+  the release's original Sigstore bundle, bound to the release workflow
+  identity, tag and source commit, before `gh release upload`.
+
+The runtime dependency lock-file decision remains in
+[issue #209](https://github.com/leynos/falcon-pachinko/issues/209).

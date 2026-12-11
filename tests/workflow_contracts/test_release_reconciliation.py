@@ -11,6 +11,7 @@ taken from PyPI first, then GitHub, then this run, and nothing is replaced.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import shutil
@@ -21,6 +22,7 @@ from pathlib import PurePath
 import pytest
 
 from tests.helpers.release_workflow import (
+    WORKFLOW,
     FakeRelease,
     fake_release,
     link_scripts,
@@ -28,6 +30,7 @@ from tests.helpers.release_workflow import (
     run_bash,
     step,
     step_script,
+    steps,
 )
 
 if typ.TYPE_CHECKING:
@@ -47,13 +50,40 @@ _PYPI_ONLY, _GITHUB_ONLY, _NEITHER, _BOTH = (
 )
 _ARTEFACTS = (_PYPI_ONLY, _GITHUB_ONLY, _NEITHER, _BOTH)
 _DRAFT_STEP = "Note whether the release is a draft"
-_PUBLISH_STEPS = (
-    _DRAFT_STEP,
-    "Fetch the PyPI index",
-    "List the release assets",
-    "Stage the assets the release lacks",
-    "Check the fetched PyPI bytes",
-)
+_PROVENANCE_STEP = "Verify the staged assets' provenance"
+_UPLOAD_STEP = "Upload the assets the release lacks"
+
+
+def _declared_publish_steps() -> tuple[str, ...]:
+    """Return the steps ``publish-release`` declares, in workflow order."""
+    declared = tuple(
+        str(item.get("name")) for item in steps(WORKFLOW, "publish-release")
+    )
+    for required in (_DRAFT_STEP, _PROVENANCE_STEP, _UPLOAD_STEP):
+        assert required in declared, f"publish-release must declare {required!r}"
+    return declared
+
+
+def _steps_before_upload() -> tuple[str, ...]:
+    """Return the declared steps that run before the upload command."""
+    declared = _declared_publish_steps()
+    provenance = declared.index(_PROVENANCE_STEP)
+    upload = declared.index(_UPLOAD_STEP)
+    assert provenance < upload, "provenance must be verified before the upload"
+    return declared[declared.index(_DRAFT_STEP) : upload]
+
+
+@functools.cache
+def _publish_steps() -> tuple[str, ...]:
+    """Return the declared steps that run before the upload command."""
+    return _steps_before_upload()
+
+
+def _steps_before_provenance() -> tuple[str, ...]:
+    """Return the declared steps that run before provenance verification."""
+    declared = _publish_steps()
+    return declared[: declared.index(_PROVENANCE_STEP)]
+
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
@@ -159,9 +189,9 @@ def _draft_and_publish_pypi(fake: FakeRelease) -> None:
 def _publish_release(fake: FakeRelease, *, verify: bool = True) -> pth.Path:
     """Run ``publish-release`` up to its digest check; return its workspace."""
     cwd, env = _job_directory(fake, "publish-release")
-    for name in _PUBLISH_STEPS:
+    for name in _publish_steps():
         _step("publish-release", name, cwd, env)
-    _step("publish-release", "Upload the assets the release lacks", cwd, env)
+    _step("publish-release", _UPLOAD_STEP, cwd, env)
     # The index is re-read after the upload, so the digest check sees PyPI's
     # state now rather than the copy fetched before anything was published.
     _step("publish-release", "Re-fetch the PyPI index", cwd, env)
@@ -296,7 +326,7 @@ def test_the_bundle_is_withheld_when_the_published_bytes_are_not_this_build(
     shutil.copyfile(fake.github / _GITHUB_ONLY, fake.pypi / _GITHUB_ONLY)
     _draft_and_publish_pypi(fake)
     cwd, env = _job_directory(fake, "publish-release")
-    for name in _PUBLISH_STEPS:
+    for name in _steps_before_provenance():
         _step("publish-release", name, cwd, env)
 
     assert list((cwd / "github-upload").iterdir()), "artefacts are staged"
@@ -304,30 +334,113 @@ def test_the_bundle_is_withheld_when_the_published_bytes_are_not_this_build(
         "the run's bundle must not ride along with bytes it did not build"
     )
 
-    _step("publish-release", "Upload the assets the release lacks", cwd, env)
+    # The staged PyPI bytes differ from this run's build, so they need the
+    # original attestation, which this release does not hold.
+    refused = _run_step("publish-release", _PROVENANCE_STEP, cwd, env)
+    assert refused.returncode != 0, "unattested foreign bytes must be refused"
     assert _BUNDLE not in _holdings(fake.github), "Release contract failed"
+    assert not any(call[:2] == ["release", "upload"] for call in fake.calls("gh")), (
+        "no asset may reach the release before its provenance is verified"
+    )
 
 
 def test_interrupted_release_with_rebuilt_bytes_remains_draft(
     fake: FakeRelease,
 ) -> None:
-    """Do not publish when the original attestation is unavailable."""
+    """Do not upload when the original attestation is unavailable."""
     (fake.github / _BUNDLE).unlink()
     for name in _ARTEFACTS:
         (fake.pypi / name).write_bytes(f"original {name}".encode())
         (fake.github / name).unlink(missing_ok=True)
     _draft_and_publish_pypi(fake)
-    cwd = _publish_release(fake, verify=False)
-    completed = run_bash(
-        step_script("publish-release", "Check both destinations hold the same bytes"),
-        cwd,
-        fake.env(GITHUB_REF_NAME=_TAG),
-    )
-    assert completed.returncode != 0, "missing provenance must fail verification"
+    cwd, env = _job_directory(fake, "publish-release")
+    for name in _steps_before_provenance():
+        _step("publish-release", name, cwd, env)
+
+    completed = _run_step("publish-release", _PROVENANCE_STEP, cwd, env)
+
+    assert completed.returncode != 0, "missing provenance must refuse the upload"
     assert "provenance" in completed.stderr.lower(), "explain the recovery failure"
-    assert _BUNDLE not in _holdings(fake.github), "do not attach the rebuilt bundle"
+    assert not any(call[:2] == ["release", "upload"] for call in fake.calls("gh")), (
+        "the release must receive no unattested asset"
+    )
     assert not any(call[:2] == ["release", "edit"] for call in fake.calls("gh")), (
         "the release must remain a draft"
+    )
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("FAKE_ATTESTATION_EXIT", "1"),
+        ("FAKE_ATTESTATION_RECORD_DIGEST", "f" * 64),
+        ("FAKE_ATTESTATION_RECORD_NAME", "other.whl"),
+        ("FAKE_ATTESTATION_RECORD_RAW", "not JSON"),
+    ],
+    ids=["rejected-signature", "wrong-digest", "wrong-name", "malformed-record"],
+)
+def test_a_mismatched_attestation_blocks_the_upload(
+    fake: FakeRelease, variable: str, value: str
+) -> None:
+    """A signature, subject, or record that disagrees stops the upload."""
+    _draft_and_publish_pypi(fake)
+    cwd, env = _job_directory(fake, "publish-release")
+    for name in _steps_before_provenance():
+        _step("publish-release", name, cwd, env)
+
+    completed = _run_step(
+        "publish-release", _PROVENANCE_STEP, cwd, {**env, variable: value}
+    )
+
+    assert completed.returncode != 0, f"{variable}={value} must refuse the upload"
+    assert not any(call[:2] == ["release", "upload"] for call in fake.calls("gh")), (
+        "a failing provenance check must run before the upload"
+    )
+    assert _PYPI_ONLY not in _holdings(fake.github), "do not upload foreign bytes"
+
+
+def test_staged_pypi_bytes_are_verified_before_upload(fake: FakeRelease) -> None:
+    """The original attestation is checked before the upload command runs."""
+    _draft_and_publish_pypi(fake)
+    cwd, env = _job_directory(fake, "publish-release")
+    for name in _publish_steps():
+        _step("publish-release", name, cwd, env)
+    _step("publish-release", _UPLOAD_STEP, cwd, env)
+
+    calls = fake.calls("gh")
+    verified = [
+        index
+        for index, call in enumerate(calls)
+        if call[:2] == ["attestation", "verify"]
+        and call[2] == f"github-upload/{_PYPI_ONLY}"
+    ]
+    uploaded = [
+        index for index, call in enumerate(calls) if call[:2] == ["release", "upload"]
+    ]
+    assert len(verified) == 1, "verify the one foreign staged file exactly once"
+    assert uploaded, "the verified asset must be uploaded"
+    assert verified[0] < uploaded[0], (
+        "provenance must be verified before the asset is uploaded"
+    )
+    call = calls[verified[0]]
+    assert call[call.index("--repo") + 1] == "leynos/falcon-pachinko", (
+        "scope provenance to this repository"
+    )
+    assert call[call.index("--bundle") + 1] == f"staged-provenance/{_BUNDLE}", (
+        "verify against the release's original attestation"
+    )
+    assert call[call.index("--cert-identity") + 1] == (
+        "https://github.com/leynos/falcon-pachinko/"
+        f".github/workflows/release.yml@refs/tags/{_TAG}"
+    ), "require the tag's release workflow certificate"
+    assert call[call.index("--source-ref") + 1] == f"refs/tags/{_TAG}", (
+        "bind provenance to the tag"
+    )
+    assert call[call.index("--source-digest") + 1] == "a" * 40, (
+        "bind provenance to the tagged commit"
+    )
+    assert (fake.github / _PYPI_ONLY).read_bytes() == b"pypi", (
+        "the verified canonical bytes are uploaded"
     )
 
 
@@ -359,9 +472,9 @@ def test_a_rerun_after_success_uploads_nothing(fake: FakeRelease) -> None:
     _draft_and_publish_pypi(fake)
     cwd, env = _job_directory(fake, "publish-release")
     env.update(FAKE_RELEASE_DRAFT="false")
-    for name in _PUBLISH_STEPS:
+    for name in _publish_steps():
         _step("publish-release", name, cwd, env)
-    _step("publish-release", "Upload the assets the release lacks", cwd, env)
+    _step("publish-release", _UPLOAD_STEP, cwd, env)
     _step("publish-release", "Re-fetch the PyPI index", cwd, env)
     _step("publish-release", "Check both destinations hold the same bytes", cwd, env)
     checks = [
@@ -445,12 +558,14 @@ def test_bytes_that_do_not_match_the_index_are_never_uploaded(
     """A PyPI download whose digest differs from the index stops the upload."""
     _draft_and_publish_pypi(fake)
     cwd, env = _job_directory(fake, "publish-release")
-    for name in _PUBLISH_STEPS[:3]:
+    for name in _steps_before_provenance()[:3]:
         _step("publish-release", name, cwd, env)
     (fake.pypi / _PYPI_ONLY).write_bytes(b"tampered in transit")
-    _step("publish-release", _PUBLISH_STEPS[3], cwd, env)
+    _step("publish-release", _steps_before_provenance()[3], cwd, env)
 
-    completed = run_bash(step_script("publish-release", _PUBLISH_STEPS[4]), cwd, env)
+    completed = run_bash(
+        step_script("publish-release", _steps_before_provenance()[4]), cwd, env
+    )
 
     assert completed.returncode != 0, "a download must match PyPI's digest"
     assert _PYPI_ONLY in completed.stderr, "Release contract failed"
@@ -517,9 +632,9 @@ def test_the_re_fetch_polls_past_a_cached_index(fake: FakeRelease) -> None:
                 (destination / name).write_bytes(_local(name))
     _draft_and_publish_pypi(fake)
     cwd, env = _job_directory(fake, "publish-release")
-    for name in _PUBLISH_STEPS:
+    for name in _publish_steps():
         _step("publish-release", name, cwd, env)
-    _step("publish-release", "Upload the assets the release lacks", cwd, env)
+    _step("publish-release", _UPLOAD_STEP, cwd, env)
     just_published = ",".join((_PYPI_ONLY, _NEITHER))
     # Index readings so far: one in `publish-pypi`, one at the start of this
     # job. The next response is the stale cache, the one after it is current.
@@ -553,9 +668,9 @@ def test_the_re_fetch_stays_bounded_when_the_index_never_catches_up(
     """A cache that never shows the upload fails the step, not the job forever."""
     _draft_and_publish_pypi(fake)
     cwd, env = _job_directory(fake, "publish-release")
-    for name in _PUBLISH_STEPS:
+    for name in _publish_steps():
         _step("publish-release", name, cwd, env)
-    _step("publish-release", "Upload the assets the release lacks", cwd, env)
+    _step("publish-release", _UPLOAD_STEP, cwd, env)
     env = {
         **env,
         "FAKE_CURL_STALE_AFTER": "1",
@@ -640,12 +755,12 @@ def test_a_complete_rerun_uploads_nothing_even_though_it_staged_the_bundle(
 
     cwd, env = _job_directory(fake, "publish-release")
     env.update(FAKE_RELEASE_DRAFT="false")
-    for name in _PUBLISH_STEPS:
+    for name in _publish_steps():
         _step("publish-release", name, cwd, env)
     assert not list((cwd / "github-upload").iterdir()), (
         "a published release has nothing lacking, the bundle included"
     )
-    _step("publish-release", "Upload the assets the release lacks", cwd, env)
+    _step("publish-release", _UPLOAD_STEP, cwd, env)
 
     assert _holdings(fake.github) == before, "the bundle name must not be added again"
     uploads = [call for call in fake.calls("gh") if call[:2] == ["release", "upload"]]
@@ -674,7 +789,7 @@ def test_the_upload_step_refuses_a_staged_bundle_for_a_published_release(
         {**env, "FAKE_RELEASE_DRAFT": "false"},
     )
 
-    _step("publish-release", "Upload the assets the release lacks", cwd, env)
+    _step("publish-release", _UPLOAD_STEP, cwd, env)
 
     assert _holdings(fake.github) == before, "Release contract failed"
     uploads = [call for call in fake.calls("gh") if call[:2] == ["release", "upload"]]

@@ -369,14 +369,45 @@ gained nothing). Set `PYTEST_WORKERS=0` to run serially.
 This lockfile governs only the development and CI project environments.
 Published wheels and source distributions retain the dependency ranges from
 `pyproject.toml`; consumers resolve those ranges for their own environments.
-The release build uses `uv build` and the isolated backend declared in
-`[build-system]`, which is outside the project lock.
+The release build runs `make release-wheel`, which uses `uv build` and the
+isolated backend declared in `[build-system]`; that backend is outside the
+project lock. Issue
+[#209](https://github.com/leynos/falcon-pachinko/issues/209) covers runtime,
+development and extra dependencies, and does not cover isolated build
+requirements. Those are pinned exactly in `pyproject.toml` and hash-bound in
+`build-constraints.txt`; see the release workflow guide's
+[build requirements and credentials](release-workflow.md#build-requirements-and-credentials).
+
+`make update-build-constraints` regenerates `build-constraints.txt` from the
+exact pins in `[build-system].requires`; run it when a backend pin changes and
+commit the regenerated file with the pin update. `make test-release-security`
+runs the contracts that keep the build hash-bound and the build job free of
+publication authority.
+
+`RELEASE_BUILD_HASH_TEST=1` enables the opt-in real-build hash-enforcement test
+in `tests/test_release_build_hash_enforcement.py`. CI runs it, and the release
+workflow guide documents what it proves. The release helpers' public surface is
+`main`, `build_release`, `BuildRecipe` and `BuildAdapters` in
+`scripts/release_wheel.py`, and `verify` and `main` in
+`scripts/verify_build_distributions.py`; the release workflow guide describes
+the recipe and the handoff checks those functions implement.
+
+`scripts/release_assets.py` exposes `staged_needing_provenance(state, staged)`
+and `require_staged_provenance(state, staged, provenance)`. Each raises
+`ReleaseAssetError` when a staged file that differs from this run's build lacks
+a matching verified provenance record; `*.sigstore.json` bundles are excluded.
+`python3 -m scripts.release_assets_cli` provides the `needs-provenance` and
+`require-provenance` subcommands. Both take `--publish` and `--output`;
+`require-provenance` also takes `--provenance`. The `publish-release` job runs
+them before `gh release upload`; see the release workflow guide's
+[release jobs](release-workflow.md#release-jobs).
 
 Tool environments are separate as well. `uv tool run` and `uv run --no-project`
 do not use the project lock. A future `uvx cibuildwheel` invocation would have
 its own tool environment; the current release workflow does not use it. Pins
 for tools invoked by Makefile and CI remain at those call sites. This policy
-adds no pins for `mbake`, `cibuildwheel` or the build backend.
+adds no pins for `mbake` or `cibuildwheel`; the build backend is pinned
+separately, as described above.
 
 ### Command contracts
 
@@ -820,9 +851,10 @@ docstring. The same test holds the pin, the flags, the targets, CI's uv setup
 and the failing paths of the target. `make typecheck` runs
 `ty check --extra-search-path .` against `falcon_pachinko`, `tests`, `tools`,
 and the release helpers `scripts/release_assets.py`,
-`scripts/release_assets_cli.py`, `scripts/release_version.py` and
-`scripts/release_provenance.py`. These are the complete local and CI checks;
-they need no wrapper or second manual step.
+`scripts/release_assets_cli.py`, `scripts/release_version.py`,
+`scripts/release_provenance.py`, `scripts/release_wheel.py` and
+`scripts/verify_build_distributions.py`. These are the complete local and CI
+checks; they need no wrapper or second manual step.
 
 Ruff is pinned at 0.16.4 via `RUFF_VERSION` in the Makefile, and the same
 version is installed in `.github/workflows/ci.yml` with
