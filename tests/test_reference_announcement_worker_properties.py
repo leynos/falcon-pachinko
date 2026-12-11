@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import typing as typ
 
 from hypothesis import HealthCheck, given, settings
@@ -14,9 +15,9 @@ from examples.reference_app.workers import announcement_worker
 from falcon_pachinko.websocket import WebSocketConnectionManager
 from falcon_pachinko.workers import WorkerController
 from tests._stubs import (
+    AlwaysFailingWebSocket,
     BlockingWebSocket,
     DisconnectingWebSocket,
-    FailingOnceWebSocket,
     RecordingWebSocket,
 )
 
@@ -30,6 +31,8 @@ FAULT_KINDS = ("disconnect", "timeout", "unexpected")
 SEND_TIMEOUT = 0.01
 RESTART_DELAY = 0.0
 EVENT_WAIT_TIMEOUT = 5.0
+#: Upper bound that a one-second or five-second hard-coded deadline would break.
+PROMPT_DEADLINE_BOUND = 0.9
 WORKER_LOGGER = "examples.reference_app.workers"
 
 
@@ -81,8 +84,8 @@ async def _build_recipient(
     workspace_id: str,
     kind: str,
     index: int,
-) -> None:
-    """Join one generated faulty recipient to ``workspace_id``."""
+) -> RecordingWebSocket:
+    """Join one generated faulty recipient to ``workspace_id`` and return it."""
     websocket: RecordingWebSocket
     match kind:
         case "disconnect":
@@ -90,35 +93,43 @@ async def _build_recipient(
         case "timeout":
             websocket = BlockingWebSocket(started=asyncio.Event())
         case "unexpected":  # pragma: no branch - only generated kinds are matched
-            websocket = FailingOnceWebSocket()
+            websocket = AlwaysFailingWebSocket()
     await _join_room(
         conn_mgr, f"{workspace_id}-{kind}-{index}", websocket, workspace_id
     )
+    return websocket
 
 
 async def _build_rooms(
     conn_mgr: WebSocketConnectionManager,
     faults: dict[str, set[str]],
-) -> tuple[dict[str, RecordingWebSocket], set[str]]:
+) -> tuple[
+    dict[str, RecordingWebSocket],
+    set[str],
+    dict[str, list[BlockingWebSocket]],
+]:
     """Join a healthy recorder and the generated faulty recipients per workspace.
 
     Returns
     -------
-    tuple[dict[str, RecordingWebSocket], set[str]]
-        Healthy recorders by workspace, and the workspaces that received an
-        unexpected-failure recipient.
+    tuple[dict[str, RecordingWebSocket], set[str], dict[str, list[BlockingWebSocket]]]
+        Healthy recorders by workspace, the workspaces that received an
+        unexpected-failure recipient, and the blocked recipients by workspace.
     """
     healthy: dict[str, RecordingWebSocket] = {}
     rooms_with_unexpected_failure: set[str] = set()
+    blocked: dict[str, list[BlockingWebSocket]] = {}
     for workspace in WORKSPACES:
         recorder = RecordingWebSocket()
         healthy[workspace] = recorder
         await _join_room(conn_mgr, f"{workspace}-healthy", recorder, workspace)
         for index, kind in enumerate(sorted(faults[workspace])):
-            await _build_recipient(conn_mgr, workspace, kind, index)
+            recipient = await _build_recipient(conn_mgr, workspace, kind, index)
             if kind == "unexpected":
                 rooms_with_unexpected_failure.add(workspace)
-    return healthy, rooms_with_unexpected_failure
+            if isinstance(recipient, BlockingWebSocket):
+                blocked.setdefault(workspace, []).append(recipient)
+    return healthy, rooms_with_unexpected_failure, blocked
 
 
 def _assert_healthy_deliveries(
@@ -144,18 +155,31 @@ def _assert_recovery(
     failed_rooms: set[str],
     events: list[str],
 ) -> None:
-    """Require a restart, with one traceback-bearing error, per failed room."""
-    expected_restarts = sum(1 for workspace in failed_rooms if workspace in events)
+    """Require one report and one restart for every failed announcement."""
+    expected_restarts = sum(1 for workspace in events if workspace in failed_rooms)
     assert delays == [RESTART_DELAY] * expected_restarts, (
-        "only an unexpected failure may restart the consuming loop"
+        "every unexpected failure must restart the consuming loop exactly once"
     )
     errors = [record for record in records if record.levelno >= logging.ERROR]
     assert len(errors) == expected_restarts, (
-        "each unexpected failure must be reported exactly once"
+        "every unexpected failure must be reported exactly once"
     )
     assert all(error.exc_info is not None for error in errors), (
         "each unexpected failure must be reported with a traceback"
     )
+
+
+def _assert_blocked_sends_cancelled(
+    blocked: dict[str, list[BlockingWebSocket]],
+    events: list[str],
+) -> None:
+    """Require the configured deadline to cancel every attempted blocked send."""
+    for workspace, recipients in blocked.items():
+        if workspace not in events:
+            continue
+        assert all(recipient.cancelled.is_set() for recipient in recipients), (
+            "the configured per-send deadline must cancel each blocked send"
+        )
 
 
 async def _run_scenario(
@@ -165,7 +189,7 @@ async def _run_scenario(
 ) -> None:
     """Run the worker over ``events`` against the generated recipient faults."""
     conn_mgr = WebSocketConnectionManager()
-    healthy, failed_rooms = await _build_rooms(conn_mgr, faults)
+    healthy, failed_rooms, blocked = await _build_rooms(conn_mgr, faults)
 
     scripted: list[tuple[str, dict[str, object]]] = [
         (workspace, {"seq": index}) for index, workspace in enumerate(events)
@@ -178,6 +202,7 @@ async def _run_scenario(
         delays.append(delay)
         return asyncio.sleep(0)
 
+    started_at = time.monotonic()
     controller = WorkerController()
     await controller.start(
         announcement_worker,
@@ -195,6 +220,13 @@ async def _run_scenario(
 
     _assert_healthy_deliveries(healthy, events)
     _assert_recovery(delays, records, failed_rooms, events)
+    _assert_blocked_sends_cancelled(blocked, events)
+    if any(workspace in events for workspace in blocked):
+        elapsed = time.monotonic() - started_at
+        assert elapsed < PROMPT_DEADLINE_BOUND, (
+            "blocked sends must be cancelled by the configured timeout, not by "
+            "a one-second or five-second hard-coded deadline"
+        )
 
 
 @settings(
@@ -213,7 +245,7 @@ def test_announcement_recovery_generated_faults(
     events: list[str],
     faults: dict[str, set[str]],
 ) -> None:
-    """Expected faults never stop delivery; unexpected ones restart once per room."""
+    """Expected faults never stop delivery; every unexpected one restarts once."""
     records: list[logging.LogRecord] = []
     handler = _ListHandler(records)
     logger = logging.getLogger(WORKER_LOGGER)

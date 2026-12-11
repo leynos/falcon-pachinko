@@ -14,6 +14,12 @@ Feature: Reference application production WebSocket path
     Then the connection manager removes the client
     And the reference hooks and services record this connection's full journey
 
+  Scenario: a failed recipient does not stop announcements in either workspace
+    Given the reference application is running on a live Falcon ASGI server
+    And a disconnected recipient is registered in workspace "atlas"
+    When live clients in the atlas and zephyr workspaces create tasks
+    Then each live workspace client receives its own announcements
+
   Scenario: invalid workspace token is rejected during the handshake
     Given the reference application is running on a live Falcon ASGI server
     When a client connects to "/ws/workspaces/atlas/projects/triage/tasks" with workspace token "wrong" and user "casey"

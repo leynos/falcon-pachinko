@@ -133,6 +133,17 @@ class FailingOnceWebSocket(RecordingWebSocket):
         await super().send_media(data)
 
 
+class AlwaysFailingWebSocket(RecordingWebSocket):
+    """WebSocket stub that fails every send, not only the first."""
+
+    @typ.override
+    async def send_media(self, data: object) -> None:
+        """Raise on every attempt to simulate a persistently failing recipient."""
+        del data
+        msg = "recipient send failed"
+        raise RuntimeError(msg)
+
+
 class BlockingWebSocket(RecordingWebSocket):
     """WebSocket stub that blocks inside ``send_media`` until cancelled."""
 

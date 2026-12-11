@@ -11,10 +11,12 @@ import pytest
 from pytest_bdd import given, scenario, then, when
 from websockets.exceptions import InvalidStatusCode
 
+from examples.reference_app.resources import _workspace_room
 from examples.reference_app.server import ReferenceApp, create_app
 from examples.reference_app.services import AuditTrail, WorkspaceRepository
 from falcon_pachinko import WebSocketConnectionManager
 from falcon_pachinko.testing import LiveWebSocketServer, WebSocketTestClient
+from tests._stubs import DisconnectingWebSocket
 
 _TASKS_PATH = "/ws/workspaces/atlas/projects/triage/tasks"
 _WAIT_TIMEOUT = 3.0
@@ -58,6 +60,9 @@ class LiveReferenceContext:
     ready_message: object | None = None
     task_reply: object | None = None
     announcement: object | None = None
+    injected_recipient: DisconnectingWebSocket | None = None
+    atlas_messages: list[object] = dc.field(default_factory=list)
+    zephyr_messages: list[object] = dc.field(default_factory=list)
 
 
 @pytest.fixture
@@ -102,6 +107,16 @@ def test_live_reference_rejects_invalid_token() -> (
     None
 ):  # pragma: no cover - BDD registration
     """Register the live authentication rejection journey."""
+
+
+@scenario(
+    "reference_example_live.feature",
+    "a failed recipient does not stop announcements in either workspace",
+)
+def test_live_reference_isolates_recipient_failure() -> (
+    None
+):  # pragma: no cover - BDD registration
+    """Register the live recipient-failure journey."""
 
 
 @given(
@@ -349,6 +364,127 @@ def then_invalid_token_audited(context: LiveReferenceContext) -> None:
         "the auth hook must distinguish an invalid token"
     )
     assert "token" not in metadata, "the rejected credential must not be audited"
+
+
+@given(
+    'a disconnected recipient is registered in workspace "atlas"',
+    target_fixture="context",
+)
+def given_disconnected_recipient(
+    context: LiveReferenceContext,
+) -> LiveReferenceContext:
+    """Inject a recipient whose send always fails into the live atlas room."""
+    manager = _connection_manager(context)
+    recipient = DisconnectingWebSocket()
+    context.injected_recipient = recipient
+
+    async def register() -> None:
+        """Register the failing recipient and join it to the atlas room."""
+        await manager.add_connection("atlas-injected-gone", recipient)
+        await manager.join_room("atlas-injected-gone", _workspace_room("atlas"))
+
+    context.event_loop.run_until_complete(register())
+    return context
+
+
+@when("live clients in the atlas and zephyr workspaces create tasks")
+def when_live_clients_create_tasks(
+    context: LiveReferenceContext,
+) -> LiveReferenceContext:
+    """Create tasks over live sockets while the injected recipient keeps failing."""
+
+    async def drive() -> None:
+        """Reuse one atlas session for two tasks, then use a zephyr session."""
+        atlas = await _live_session(context, "atlas")
+        await _expect_ready(atlas, "atlas")
+        await _create_task(atlas, "T-42", context.atlas_messages)
+        await _create_task(atlas, "T-43", context.atlas_messages)
+        await atlas.close(code=1000)
+
+        zephyr = await _live_session(context, "zephyr")
+        await _expect_ready(zephyr, "zephyr")
+        await _create_task(zephyr, "T-44", context.zephyr_messages)
+        await zephyr.close(code=1000)
+
+    context.event_loop.run_until_complete(drive())
+    return context
+
+
+@then("each live workspace client receives its own announcements")
+def then_live_workspace_announcements(context: LiveReferenceContext) -> None:
+    """Check that later atlas and zephyr announcements still reach their clients."""
+    for messages, task_ids in (
+        (context.atlas_messages, ("T-42", "T-43")),
+        (context.zephyr_messages, ("T-44",)),
+    ):
+        announcements = [
+            typ.cast("dict[str, object]", message)
+            for message in messages
+            if isinstance(message, dict) and message.get("type") == "announcement"
+        ]
+        assert len(announcements) == len(task_ids), (
+            "each task created in a workspace must produce one announcement"
+        )
+        for announcement, task_id in zip(announcements, task_ids, strict=True):
+            payload = _mapping(
+                announcement.get("payload"), "announcement payload must map"
+            )
+            assert payload.get("kind") == "task_added", (
+                "the announcement must identify a task addition"
+            )
+            assert payload.get("task_id") == task_id, (
+                "the announcement must name the task created in that workspace"
+            )
+    recipient = context.injected_recipient
+    assert recipient is not None, "the scenario must inject the failing recipient"
+    assert not recipient.messages, "the failing recipient must not record a delivery"
+
+
+async def _live_session(
+    context: LiveReferenceContext,
+    workspace: str,
+) -> _LiveSession:
+    """Open one authenticated live tasks session for ``workspace``."""
+    session = await context.stack.enter_async_context(
+        context.client.connect(
+            f"/ws/workspaces/{workspace}/projects/triage/tasks",
+            headers={"x-workspace-token": "seekrit", "x-user": "casey"},
+        )
+    )
+    return typ.cast("_LiveSession", session)
+
+
+async def _expect_ready(session: _LiveSession, workspace: str) -> None:
+    """Read and validate the session.ready frame for ``workspace``."""
+    ready = await asyncio.wait_for(session.receive_json(), timeout=_WAIT_TIMEOUT)
+    message = _mapping(ready, "session.ready must be a mapping")
+    assert message.get("type") == "session.ready", (
+        "the accepted route must send session.ready first"
+    )
+    payload = _mapping(message.get("payload"), "session.ready payload must map")
+    assert payload.get("workspace") == workspace, (
+        "session.ready must name the connected workspace"
+    )
+
+
+async def _create_task(
+    session: _LiveSession,
+    task_id: str,
+    messages: list[object],
+) -> None:
+    """Create ``task_id`` and collect its acknowledgement and announcement."""
+    await session.send_json({
+        "type": "task.add",
+        "task_id": task_id,
+        "title": "Investigate live delivery",
+    })
+    acknowledgement = await asyncio.wait_for(
+        session.receive_json(), timeout=_WAIT_TIMEOUT
+    )
+    ack = _mapping(acknowledgement, "task.added must be a mapping")
+    assert ack.get("type") == "task.added", "task.add must receive task.added"
+    announcement = await asyncio.wait_for(session.receive_json(), timeout=_WAIT_TIMEOUT)
+    messages.append(announcement)
 
 
 def _require_session(context: LiveReferenceContext) -> _LiveSession:

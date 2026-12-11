@@ -12,12 +12,23 @@ import falcon
 
 from falcon_pachinko import worker
 
+from .observability import (
+    CONSUME_SPAN,
+    DELIVER_SPAN,
+    OUTCOME_DISCONNECTED,
+    OUTCOME_TIMEOUT,
+    AnnouncementObserver,
+    NullAnnouncementObserver,
+)
 from .resources import _workspace_room
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    import contextlib
+    import types
 
     from falcon_pachinko import WebSocketConnectionManager
+    from falcon_pachinko.protocols import WebSocketLike
 
     from .services import AnnouncementFeed
 
@@ -35,18 +46,25 @@ _SEND_TIMEOUT_SECONDS = 5.0
 #: a transient fault does not visibly interrupt announcements.
 _RESTART_DELAY_SECONDS = 1.0
 
+_NULL_OBSERVER = NullAnnouncementObserver()
+
 
 @dc.dataclass(frozen=True, slots=True)
 class _DeliveryPolicy:
-    """Resolved delivery and supervision options for the announcement helpers.
+    """Resolved delivery, supervision, and observation options.
 
-    Bundling the three options keeps the helper signatures small and ensures
-    the consumer and the supervising loop observe the same values.
+    Bundling the options keeps the helper signatures small and ensures the
+    consumer and the supervising loop observe the same values.
     """
 
     send_timeout: float
     restart_delay: float
     sleep: cabc.Callable[[float], cabc.Awaitable[None]] = asyncio.sleep
+    observer: AnnouncementObserver = _NULL_OBSERVER
+
+
+class _AnnouncementDeliveryError(Exception):
+    """Recipients failed for a reason other than a disconnect or send timeout."""
 
 
 def _validate_delivery_policy(send_timeout: float, restart_delay: float) -> None:
@@ -55,17 +73,160 @@ def _validate_delivery_policy(send_timeout: float, restart_delay: float) -> None
     Raises
     ------
     ValueError
-        If ``send_timeout`` is not a positive number, or ``restart_delay`` is
-        negative.
+        If ``send_timeout`` is not positive and finite, or ``restart_delay``
+        is negative or not finite.
     """
-    # NaN is rejected explicitly: every comparison against it is false, so it
-    # would make every send time out without ever being reported.
-    if math.isnan(send_timeout) or send_timeout <= 0:
-        msg = f"send_timeout must be positive, got {send_timeout!r}"
+    # Infinity is rejected with the same comparison as NaN: an infinite send
+    # deadline never expires, and an infinite restart delay never recovers.
+    if not math.isfinite(send_timeout) or send_timeout <= 0:
+        msg = f"send_timeout must be positive and finite, got {send_timeout!r}"
         raise ValueError(msg)
-    if restart_delay < 0:
-        msg = f"restart_delay must not be negative, got {restart_delay!r}"
+    if not math.isfinite(restart_delay) or restart_delay < 0:
+        msg = f"restart_delay must be finite and non-negative, got {restart_delay!r}"
         raise ValueError(msg)
+
+
+def _observe(call: cabc.Callable[..., object], *args: object) -> None:
+    """Call an observer hook, isolating telemetry faults from delivery."""
+    try:
+        call(*args)
+    except Exception:
+        logger.debug("Announcement observer call failed", exc_info=True)
+
+
+class _SafeSpan:
+    """Enter an observer span without letting telemetry faults affect delivery."""
+
+    def __init__(self, observer: AnnouncementObserver, operation: str) -> None:
+        """Keep the observer and the bounded operation name."""
+        self._observer = observer
+        self._operation = operation
+        self._span: contextlib.AbstractContextManager[None] | None = None
+
+    def __enter__(self) -> None:
+        """Start the observer's span, isolating any telemetry failure."""
+        try:
+            span = self._observer.span(self._operation)
+            span.__enter__()
+        except Exception:
+            logger.debug("Announcement observer failed to start a span", exc_info=True)
+            return
+        self._span = span
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: types.TracebackType | None,
+    ) -> None:
+        """Finish the span without suppressing the worker's exception."""
+        span = self._span
+        if span is None:
+            return
+        try:
+            span.__exit__(exc_type, exc, traceback)
+        except Exception:
+            logger.debug("Announcement observer failed to finish a span", exc_info=True)
+
+
+async def _send_to_recipient(
+    websocket: WebSocketLike,
+    payload: dict[str, object],
+    send_timeout: float,
+) -> None:
+    """Send one announcement within the configured per-recipient deadline."""
+    await asyncio.wait_for(websocket.send_media(payload), send_timeout)
+
+
+def _classify_failures(
+    failures: list[BaseException],
+) -> tuple[int, int, list[BaseException]]:
+    """Count expected failures and collect the ones that need supervision.
+
+    Cancellation and other non-``Exception`` failures are re-raised rather than
+    absorbed as recipient failures.
+
+    Returns
+    -------
+    tuple[int, int, list[BaseException]]
+        Disconnect and timeout counts, and the unexpected failures.
+    """
+    disconnected = 0
+    timeouts = 0
+    unexpected: list[BaseException] = []
+    for failure in failures:
+        match failure:
+            case falcon.WebSocketDisconnected():
+                disconnected += 1
+            case TimeoutError():
+                timeouts += 1
+            case Exception():
+                unexpected.append(failure)
+            case _:
+                raise failure
+    return disconnected, timeouts, unexpected
+
+
+def _record_expected_failures(
+    disconnected: int,
+    timeouts: int,
+    observer: AnnouncementObserver,
+) -> None:
+    """Log and count expected recipient failures with distinct outcomes."""
+    if disconnected:
+        # The count is logged without the workspace identifier so retained logs
+        # cannot identify a customer.
+        logger.debug("Skipped %d disconnected recipient(s)", disconnected)
+        _observe(observer.record_delivery_failure, OUTCOME_DISCONNECTED, disconnected)
+    if timeouts:
+        logger.debug("Skipped %d unresponsive recipient(s)", timeouts)
+        _observe(observer.record_delivery_failure, OUTCOME_TIMEOUT, timeouts)
+
+
+def _raise_unexpected(unexpected: list[BaseException]) -> None:
+    """Raise a delivery error when unexpected failures remain.
+
+    Raises
+    ------
+    _AnnouncementDeliveryError
+        If one or more recipients fail for a reason other than a disconnect or
+        a send timeout. The original failure, or an ``ExceptionGroup`` of them,
+        is attached as the cause.
+    """
+    if not unexpected:
+        return
+    if len(unexpected) == 1:
+        msg = "one unexpected announcement delivery failure"
+        raise _AnnouncementDeliveryError(msg) from typ.cast("Exception", unexpected[0])
+    msg = f"{len(unexpected)} unexpected announcement delivery failures"
+    raise _AnnouncementDeliveryError(msg) from ExceptionGroup(
+        msg, typ.cast("list[Exception]", unexpected)
+    )
+
+
+async def _send_announcement(
+    recipients: cabc.Sequence[WebSocketLike],
+    payload: dict[str, object],
+    policy: _DeliveryPolicy,
+) -> None:
+    """Send to every recipient, absorbing expected recipient failures.
+
+    Every send is attempted before the failures are classified. Disconnects and
+    per-send timeouts are counted and skipped; any other failure is re-raised,
+    after all recipients have been attempted, so the supervising loop can
+    report and recover from it.
+    """
+    results = await asyncio.gather(
+        *(
+            _send_to_recipient(recipient, payload, policy.send_timeout)
+            for recipient in recipients
+        ),
+        return_exceptions=True,
+    )
+    failures = [result for result in results if isinstance(result, BaseException)]
+    disconnected, timeouts, unexpected = _classify_failures(failures)
+    _record_expected_failures(disconnected, timeouts, policy.observer)
+    _raise_unexpected(unexpected)
 
 
 async def _deliver_announcement(
@@ -76,34 +237,17 @@ async def _deliver_announcement(
 ) -> None:
     """Deliver one announcement, absorbing expected recipient failures.
 
-    ``broadcast_to_room`` re-raises a lone recipient failure directly and
-    groups two or more in an ``ExceptionGroup``; separate ``except*`` clauses
-    handle both shapes and keep disconnects distinguishable from timeouts. Any
-    other failure, including a non-expected member of a mixed group, still
-    propagates to the supervising loop.
-
-    The room is resolved before broadcasting so a backend failure while listing
-    recipients is reported by the supervising loop instead of being mistaken
-    for a recipient that stopped accepting frames.
+    Room membership is resolved once, before any send. A backend failure while
+    listing recipients therefore propagates to the supervising loop instead of
+    being counted as a recipient that stopped accepting frames, and every send
+    below uses that same snapshot.
     """
     room = _workspace_room(workspace_id)
-    if not [websocket async for websocket in conn_mgr.connections(room=room)]:
+    recipients = [websocket async for websocket in conn_mgr.connections(room=room)]
+    if not recipients:
         return
-    try:
-        await conn_mgr.broadcast_to_room(room, payload, timeout=policy.send_timeout)
-    except* falcon.WebSocketDisconnected as disconnected:
-        # broadcast_to_room has already attempted every recipient by the time
-        # it re-raises. The count is logged without the workspace identifier so
-        # retained logs cannot identify a customer.
-        logger.debug(
-            "Skipped %d disconnected recipient(s)",
-            len(disconnected.exceptions),
-        )
-    except* TimeoutError as unresponsive:
-        logger.debug(
-            "Skipped %d unresponsive recipient(s)",
-            len(unresponsive.exceptions),
-        )
+    with _SafeSpan(policy.observer, DELIVER_SPAN):
+        await _send_announcement(recipients, payload, policy)
 
 
 async def _consume_announcements(
@@ -114,13 +258,9 @@ async def _consume_announcements(
 ) -> None:
     """Broadcast queued announcements until the worker is cancelled."""
     while True:
-        workspace_id, payload = await announcement_feed.next_event()
-        await _deliver_announcement(
-            conn_mgr,
-            workspace_id,
-            payload,
-            policy,
-        )
+        with _SafeSpan(policy.observer, CONSUME_SPAN):
+            workspace_id, payload = await announcement_feed.next_event()
+            await _deliver_announcement(conn_mgr, workspace_id, payload, policy)
 
 
 async def _run_announcement_worker(
@@ -144,7 +284,9 @@ async def _run_announcement_worker(
                 "Announcement worker failed; restarting in %s seconds",
                 policy.restart_delay,
             )
+            _observe(policy.observer.record_dropped_event)
             await policy.sleep(policy.restart_delay)
+            _observe(policy.observer.record_restart)
 
 
 # Explicit policy options keep the example adaptable; they are keyword-only.
@@ -158,6 +300,7 @@ def announcement_worker(  # ruff: ignore[too-many-arguments] - delivery and supe
     send_timeout: float = _SEND_TIMEOUT_SECONDS,
     restart_delay: float = _RESTART_DELAY_SECONDS,
     sleep: cabc.Callable[[float], cabc.Awaitable[None]] = asyncio.sleep,
+    observer: AnnouncementObserver = _NULL_OBSERVER,
 ) -> cabc.Coroutine[object, object, None]:
     """Broadcast feed updates to everyone listening within a workspace.
 
@@ -174,8 +317,8 @@ def announcement_worker(  # ruff: ignore[too-many-arguments] - delivery and supe
 
     The policy is validated before the coroutine is created, so
     ``WorkerController.start()`` raises ``ValueError`` for a non-positive or
-    ``NaN`` ``send_timeout`` or a negative ``restart_delay`` instead of
-    scheduling a worker that would silently skip every delivery.
+    non-finite ``send_timeout`` or a negative or non-finite ``restart_delay``
+    instead of scheduling a worker that could never deliver or recover.
 
     Parameters
     ----------
@@ -192,6 +335,9 @@ def announcement_worker(  # ruff: ignore[too-many-arguments] - delivery and supe
     sleep : Callable[[float], Awaitable[None]], optional
         Awaitable sleep function used for ``restart_delay``. Injecting it lets
         tests observe the delay without waiting for it.
+    observer : AnnouncementObserver, optional
+        Telemetry sink for spans and bounded counters. The default discards
+        every observation; observer failures never affect delivery.
 
     Returns
     -------
@@ -206,5 +352,6 @@ def announcement_worker(  # ruff: ignore[too-many-arguments] - delivery and supe
             send_timeout=send_timeout,
             restart_delay=restart_delay,
             sleep=sleep,
+            observer=observer,
         ),
     )
