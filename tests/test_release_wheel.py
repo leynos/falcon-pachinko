@@ -524,3 +524,75 @@ def test_main_reports_success_with_the_injected_commit_time(
     assert all(call.get("SOURCE_DATE_EPOCH") == _FIXED_EPOCH for call in calls), (
         "every build must receive the injected commit time"
     )
+
+
+def test_a_non_zero_build_exit_is_annotated_without_paths(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A failed build reports its stage and status, never its command paths."""
+    command = [
+        "/secret/uv",
+        "build",
+        "--build-constraint",
+        "/secret/constraints.txt",
+    ]
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        """Stand in for a build that exits non-zero."""
+        raise subprocess.CalledProcessError(returncode=7, cmd=command)
+
+    status = main(
+        ["--output-dir", str(tmp_path)],
+        environ={},
+        adapters=release_wheel.BuildAdapters(
+            fail, _leave_workspace_alone, _fixed_commit_time
+        ),
+    )
+    annotation = capsys.readouterr().err
+    expected = ("::error::", "sdist", "exit status 7")
+    missing = [text for text in expected if text not in annotation]
+    leaked = [path for path in command if path in annotation]
+    assert status == 1, f"unexpected exit status: {status}"
+    assert not missing, f"the annotation lacks {missing}: {annotation!r}"
+    assert not leaked, f"the annotation discloses command paths: {leaked}"
+
+
+def test_stage_records_carry_the_injected_timings(tmp_path: pathlib.Path) -> None:
+    """The reported seconds come from the injected monotonic timer."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    times = iter([10.0, 11.0, 20.0, 22.0, 30.0, 30.5])
+    records: list[release_wheel.StageRecord] = []
+
+    def fake_build(
+        *arguments: str,
+        constraints: str,
+        environment: cabc.Mapping[str, str],
+        workspace: pathlib.Path,
+    ) -> None:
+        """Write the artefact the real build would."""
+        out_dir = _out_dir(arguments)
+        name = SDIST if "--sdist" in arguments else WHEEL
+        (out_dir / name).write_bytes(b"artefact bytes")
+
+    adapters = release_wheel.BuildAdapters(
+        fake_build,
+        _leave_workspace_alone,
+        _fixed_commit_time,
+        report=records.append,
+        timer=lambda: next(times),
+    )
+    recipe = release_wheel.BuildRecipe(
+        workspace=workspace,
+        environment={"SOURCE_DATE_EPOCH": _FIXED_EPOCH},
+        adapters=adapters,
+    )
+
+    build_release(pathlib.Path("dist"), recipe=recipe)
+
+    assert [record.stage for record in records] == ["sdist", "wheel-1", "wheel-2"], (
+        "each stage must be reported once, in order"
+    )
+    assert [record.seconds for record in records] == [1.0, 2.0, 0.5], (
+        "the reported seconds must come from the injected timer"
+    )

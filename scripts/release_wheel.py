@@ -317,6 +317,7 @@ class BuildAdapters:
     clear: cabc.Callable[[pathlib.Path], None]
     commit_time: cabc.Callable[[pathlib.Path], str]
     report: cabc.Callable[[StageRecord], None] = report_stage
+    timer: cabc.Callable[[], float] = time.perf_counter
 
 
 @dc.dataclass(frozen=True, slots=True)
@@ -392,7 +393,7 @@ def _run_stage(stage: str, arguments: tuple[str, ...], *, recipe: BuildRecipe) -
     DistributionVerificationError
         If the build runner reports a verification failure.
     """
-    started = time.perf_counter()
+    started = recipe.adapters.timer()
     try:
         recipe.adapters.build(
             *arguments,
@@ -404,7 +405,7 @@ def _run_stage(stage: str, arguments: tuple[str, ...], *, recipe: BuildRecipe) -
         recipe.adapters.report(
             StageRecord(
                 stage,
-                time.perf_counter() - started,
+                recipe.adapters.timer() - started,
                 error_name=type(error).__name__,
             )
         )
@@ -413,7 +414,7 @@ def _run_stage(stage: str, arguments: tuple[str, ...], *, recipe: BuildRecipe) -
         recipe.adapters.report(
             StageRecord(
                 stage,
-                time.perf_counter() - started,
+                recipe.adapters.timer() - started,
                 exit_status=error.returncode,
             )
         )
@@ -422,12 +423,12 @@ def _run_stage(stage: str, arguments: tuple[str, ...], *, recipe: BuildRecipe) -
         recipe.adapters.report(
             StageRecord(
                 stage,
-                time.perf_counter() - started,
+                recipe.adapters.timer() - started,
                 error_name=type(error).__name__,
             )
         )
         raise
-    recipe.adapters.report(StageRecord(stage, time.perf_counter() - started))
+    recipe.adapters.report(StageRecord(stage, recipe.adapters.timer() - started))
 
 
 def build_release(output_dir: pathlib.Path, *, recipe: BuildRecipe) -> str:
@@ -451,8 +452,8 @@ def build_release(output_dir: pathlib.Path, *, recipe: BuildRecipe) -> str:
     The function deletes every ``*.whl`` and ``*.tar.gz`` file already in
     *output_dir* before it builds, so the directory must hold only release
     artefacts. It also creates the repeat directory beside *output_dir* and
-    clears build state in the recipe's workspace; those are the only filesystem
-    effects, and they stay within the injected workspace and output directory.
+    clears build state in the recipe's workspace. An absolute *output_dir* can
+    place the repeat directory outside the workspace.
     """
     directory = (
         output_dir if output_dir.is_absolute() else recipe.workspace / output_dir
@@ -532,8 +533,7 @@ def main(
     except (ReleaseBuildError, DistributionVerificationError) as error:
         print(f"::error::{error}", file=sys.stderr)
         return 1
-    except subprocess.CalledProcessError as error:
-        print(f"::error::build command failed: {error.cmd}", file=sys.stderr)
+    except subprocess.CalledProcessError:
         return 1
     print(f"release wheel sha256: {digest}")
     return 0
