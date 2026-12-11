@@ -3,27 +3,40 @@
 ``make release-wheel`` proves the wheel is deterministic: it builds the sdist
 once, builds the wheel from that sdist twice, and compares the two SHA-256
 digests. These tests drive each failure branch with fabricated build outputs,
-so a broken comparison fails here rather than during a release.
+so a broken comparison fails here rather than during a release. The recipe
+receives its build runner, workspace, environment and cleanup step explicitly,
+so no test replaces a module global.
 """
 
 from __future__ import annotations
 
 import pathlib
+import subprocess  # ruff: ignore[suspicious-subprocess-import] - fabricates a build's exit status
+import typing as typ
 
 import pytest
 
 from scripts import release_wheel
 from scripts.release_wheel import (
+    BuildIsolationDisabledError,
+    CommitTimeError,
     ReleaseBuildError,
     build_command,
+    build_environment,
+    build_release,
     compare_wheels,
+    git_commit_time,
     main,
+    run_build,
 )
 from scripts.verify_build_distributions import (
     DistributionVerificationError,
     sha256_of,
     single_distribution,
 )
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
 
 WHEEL = "falcon_pachinko-0.1.0a3-py3-none-any.whl"
 SDIST = "falcon_pachinko-0.1.0a3.tar.gz"
@@ -106,6 +119,40 @@ def test_every_build_command_is_verified() -> None:
     assert "--no-build-isolation" not in command, "the release build must stay isolated"
 
 
+def test_the_build_environment_sets_the_commit_time() -> None:
+    """The commit time is injected into a copy of the inherited environment."""
+    environment = build_environment({"PATH": "/bin"}, epoch="7")
+    assert environment == {"PATH": "/bin", "SOURCE_DATE_EPOCH": "7"}, (
+        "the build must see the injected commit time and the inherited variables"
+    )
+
+
+@pytest.mark.parametrize("value", ["1", "true", "yes", "on"])
+def test_a_disabled_isolation_override_is_refused(value: str) -> None:
+    """An inherited override would bypass the hash-checked build requirements."""
+    with pytest.raises(BuildIsolationDisabledError, match="UV_NO_BUILD_ISOLATION"):
+        build_environment({"UV_NO_BUILD_ISOLATION": value}, epoch="7")
+
+
+def test_run_build_refuses_the_override_before_starting_uv(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The adapter checks the environment before it spawns anything."""
+    with pytest.raises(BuildIsolationDisabledError, match="UV_NO_BUILD_ISOLATION"):
+        run_build(
+            "--sdist",
+            constraints="build-constraints.txt",
+            environment={"UV_NO_BUILD_ISOLATION": "1"},
+            workspace=tmp_path,
+        )
+
+
+def test_a_missing_commit_time_is_an_explicit_error(tmp_path: pathlib.Path) -> None:
+    """A workspace without Git history reports a named release-build error."""
+    with pytest.raises(CommitTimeError, match="commit timestamp"):
+        git_commit_time(tmp_path)
+
+
 class SyntheticBuildFailureError(ReleaseBuildError):
     """The substituted build reports a deterministic refusal."""
 
@@ -130,38 +177,51 @@ def _out_dir(arguments: tuple[str, ...]) -> pathlib.Path:
     return pathlib.Path(arguments[arguments.index("--out-dir") + 1])
 
 
+def _leave_workspace_alone(_workspace: pathlib.Path) -> None:
+    """Leave the workspace's build state as it is."""
+
+
+def _recipe(
+    workspace: pathlib.Path,
+    build: release_wheel.BuildRunner,
+    clear: cabc.Callable[[pathlib.Path], None] = _leave_workspace_alone,
+) -> release_wheel.BuildRecipe:
+    """Assemble a recipe whose build and cleanup steps are test doubles."""
+    return release_wheel.BuildRecipe(
+        workspace=workspace,
+        environment={"SOURCE_DATE_EPOCH": "1"},
+        adapters=release_wheel.BuildAdapters(build, clear),
+    )
+
+
 def test_build_release_builds_the_wheel_twice_from_the_sdist(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: pathlib.Path,
 ) -> None:
     """The recipe builds the sdist, then compares two wheels built from it."""
-    output_dir = tmp_path / "dist"
-    output_dir.mkdir()
-    (output_dir / "old.whl").write_bytes(b"stale wheel")
-    calls: list[tuple[tuple[str, ...], str, str]] = []
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "dist").mkdir()
+    (workspace / "dist" / "old.whl").write_bytes(b"stale wheel")
+    calls: list[tuple[tuple[str, ...], str, dict[str, str], pathlib.Path]] = []
+    cleared: list[pathlib.Path] = []
 
     def fake_build(
-        *arguments: str, constraints: str, environment: dict[str, str]
+        *arguments: str,
+        constraints: str,
+        environment: cabc.Mapping[str, str],
+        workspace: pathlib.Path,
     ) -> None:
         """Record the call and write the artefact the real build would."""
-        calls.append((arguments, constraints, environment["SOURCE_DATE_EPOCH"]))
+        calls.append((arguments, constraints, dict(environment), workspace))
         out_dir = _out_dir(arguments)
         name = SDIST if "--sdist" in arguments else WHEEL
         (out_dir / name).write_bytes(b"artefact bytes")
 
-    def fixed_epoch() -> str:
-        """Return a fixed commit time for every build."""
-        return "1"
+    digest = build_release(
+        pathlib.Path("dist"), recipe=_recipe(workspace, fake_build, cleared.append)
+    )
 
-    def ignore_clear() -> None:
-        """Leave the build tree alone; the fake build writes nothing there."""
-
-    monkeypatch.setattr(release_wheel, "run_build", fake_build)
-    monkeypatch.setattr(release_wheel, "source_date_epoch", fixed_epoch)
-    monkeypatch.setattr(release_wheel, "clear_build_state", ignore_clear)
-
-    digest = release_wheel.build_release(output_dir)
-
-    assert not (output_dir / "old.whl").exists(), (
+    assert not (workspace / "dist" / "old.whl").exists(), (
         "a stale wheel must not survive into the comparison"
     )
     assert len(calls) == 3, f"expected three builds, got {len(calls)}"
@@ -178,30 +238,123 @@ def test_build_release_builds_the_wheel_twice_from_the_sdist(
     assert _out_dir(first_wheel[0]) != _out_dir(second_wheel[0]), (
         "the two wheel builds need separate output directories"
     )
-    assert all(call[2] == "1" for call in calls), (
-        "every build must share one SOURCE_DATE_EPOCH"
+    assert all(call[2] == {"SOURCE_DATE_EPOCH": "1"} for call in calls), (
+        "every build must share the injected environment"
+    )
+    assert all(call[3] == workspace for call in calls), (
+        "every build must run in the injected workspace"
+    )
+    assert cleared == [workspace, workspace, workspace], (
+        "stale state is cleared in the injected workspace before each build"
     )
     assert all(call[1] == "build-constraints.txt" for call in calls), (
         "every build must use the reviewed constraints file"
     )
-    assert digest == sha256_of(output_dir / WHEEL), (
+    assert digest == sha256_of(workspace / "dist" / WHEEL), (
         "the function must report the shared wheel digest"
     )
 
 
-def test_main_reports_a_refusal(
+def test_build_release_refuses_two_wheels_with_different_digests(
     tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The orchestration itself fails when the two wheel builds disagree."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    def fake_build(
+        *arguments: str,
+        constraints: str,
+        environment: cabc.Mapping[str, str],
+        workspace: pathlib.Path,
+    ) -> None:
+        """Write a sdist, then different bytes for each wheel build."""
+        out_dir = _out_dir(arguments)
+        if "--sdist" in arguments:
+            (out_dir / SDIST).write_bytes(b"sdist bytes")
+        elif out_dir == workspace / "dist":
+            (out_dir / WHEEL).write_bytes(b"first wheel")
+        else:
+            (out_dir / WHEEL).write_bytes(b"second wheel")
+
+    with pytest.raises(ReleaseBuildError, match="digests differ"):
+        build_release(pathlib.Path("dist"), recipe=_recipe(workspace, fake_build))
+
+
+def test_build_release_refuses_two_wheels_with_different_names(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A renamed second wheel is not a deterministic rebuild."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    def fake_build(
+        *arguments: str,
+        constraints: str,
+        environment: cabc.Mapping[str, str],
+        workspace: pathlib.Path,
+    ) -> None:
+        """Write a sdist, then a differently named wheel for the repeat."""
+        out_dir = _out_dir(arguments)
+        if "--sdist" in arguments:
+            (out_dir / SDIST).write_bytes(b"sdist bytes")
+        elif out_dir == workspace / "dist":
+            (out_dir / WHEEL).write_bytes(b"wheel bytes")
+        else:
+            (out_dir / "other.whl").write_bytes(b"wheel bytes")
+
+    with pytest.raises(ReleaseBuildError, match="names differ"):
+        build_release(pathlib.Path("dist"), recipe=_recipe(workspace, fake_build))
+
+
+def test_a_failed_wheel_stage_names_the_stage_and_exit_status(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A failed second wheel build reports its stage, outcome and status."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    wheel_builds = 0
+
+    def fake_build(
+        *arguments: str,
+        constraints: str,
+        environment: cabc.Mapping[str, str],
+        workspace: pathlib.Path,
+    ) -> None:
+        """Succeed for the sdist, then fail the second wheel build."""
+        nonlocal wheel_builds
+        out_dir = _out_dir(arguments)
+        if "--sdist" in arguments:
+            (out_dir / SDIST).write_bytes(b"sdist bytes")
+            return
+        wheel_builds += 1
+        if wheel_builds == 2:
+            raise subprocess.CalledProcessError(returncode=3, cmd=["uv", "build"])
+        (out_dir / WHEEL).write_bytes(b"wheel bytes")
+
+    with pytest.raises(subprocess.CalledProcessError):
+        build_release(pathlib.Path("dist"), recipe=_recipe(workspace, fake_build))
+
+    annotation = capsys.readouterr().err
+    assert "wheel-2" in annotation, "the annotation must name the failed stage"
+    assert "failed" in annotation, "the annotation must record the outcome"
+    assert "exit status 3" in annotation, "the annotation must carry the status"
+
+
+def test_main_reports_a_refusal(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A comparison failure is a non-zero exit with an Actions annotation."""
 
-    def fail(*_args: object, **_kwargs: object) -> str:
+    def fail(*_args: object, **_kwargs: object) -> None:
         """Stand in for a build whose two wheels disagree."""
         raise SyntheticBuildFailureError
 
-    monkeypatch.setattr(release_wheel, "build_release", fail)
-    status = main(["--output-dir", str(tmp_path)])
+    status = main(
+        ["--output-dir", str(tmp_path)],
+        environ={},
+        adapters=release_wheel.BuildAdapters(fail, _leave_workspace_alone),
+    )
     assert status == 1, f"unexpected exit status: {status}"
     assert "::error::" in capsys.readouterr().err, (
         "the refusal must be annotated for GitHub Actions"

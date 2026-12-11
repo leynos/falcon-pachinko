@@ -152,7 +152,8 @@ inputs are constrained separately:
   wheel that would bypass the check.
 - Builds stay isolated. `--no-build-isolation` is never used: it would run the
   backend from the project environment, which is a different, unreviewed set of
-  packages.
+  packages. The recipe also refuses an inherited `UV_NO_BUILD_ISOLATION`
+  setting, because uv would treat it as enabled and bypass the constraints.
 
 `--require-build-hashes` is a preview option, added in uv 0.13.0. The release
 workflow and the composite build action pin uv 0.13.2, so they have it; a local

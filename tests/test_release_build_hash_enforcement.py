@@ -77,7 +77,9 @@ def _build(
             "--sdist", "--out-dir", str(output_dir), constraints=str(constraints)
         ),
         cwd=release_wheel.REPO_ROOT,
-        env={**os.environ, "SOURCE_DATE_EPOCH": release_wheel.source_date_epoch()},
+        env=release_wheel.build_environment(
+            os.environ, epoch=release_wheel.git_commit_time(release_wheel.REPO_ROOT)
+        ),
         capture_output=True,
         text=True,
         timeout=_BUILD_TIMEOUT_SECONDS,
@@ -90,12 +92,12 @@ def test_the_isolated_build_rejects_a_tampered_constraint(
 ) -> None:
     """A hash the constraints do not permit fails the build after a control."""
     committed = release_wheel.REPO_ROOT / release_wheel.DEFAULT_CONSTRAINTS
-    release_wheel.clear_build_state()
+    release_wheel.clear_build_state(release_wheel.REPO_ROOT)
     control = _build(committed, tmp_path / "control")
     constraints = tmp_path / "tampered-constraints.txt"
     _tampered_constraints(committed, constraints)
     refused = _build(constraints, tmp_path / "tampered")
-    release_wheel.clear_build_state()
+    release_wheel.clear_build_state(release_wheel.REPO_ROOT)
 
     assert control.returncode == 0, control.stderr
     assert list((tmp_path / "control").glob("*.tar.gz")), (
