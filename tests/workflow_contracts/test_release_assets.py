@@ -334,3 +334,36 @@ def test_mixed_staged_sets_need_records_only_for_foreign_distributions(
             release_assets.require_staged_provenance(
                 _state(publish), staged, provenance
             )
+
+
+def test_the_staged_provenance_query_leaves_the_directories_unchanged(
+    tmp_path: pth.Path,
+) -> None:
+    """Querying provenance reads the staged files and records; it never edits them."""
+    publish = _built(tmp_path / "publish", "p-1.whl")
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    (staged / "p-1.whl").write_bytes(b"published")
+    provenance = tmp_path / "provenance"
+    _record(
+        provenance / "p-1.whl.json",
+        "p-1.whl",
+        release_assets.sha256_of(staged / "p-1.whl"),
+    )
+
+    def snapshot(directory: pth.Path) -> dict[str, bytes]:
+        """Return the bytes of every file under ``directory``."""
+        return {
+            path.name: path.read_bytes()
+            for path in sorted(directory.rglob("*"))
+            if path.is_file()
+        }
+
+    staged_before = snapshot(staged)
+    provenance_before = snapshot(provenance)
+    names = release_assets.staged_needing_provenance(_state(publish), staged)
+    release_assets.require_staged_provenance(_state(publish), staged, provenance)
+
+    assert names == ["p-1.whl"], "the foreign distribution must be listed"
+    assert snapshot(staged) == staged_before, "the staged files must not change"
+    assert snapshot(provenance) == provenance_before, "the records must not change"

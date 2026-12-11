@@ -384,6 +384,14 @@ commit the regenerated file with the pin update. `make test-release-security`
 runs the contracts that keep the build hash-bound and the build job free of
 publication authority.
 
+`RELEASE_BUILD_HASH_TEST=1` enables the opt-in real-build hash-enforcement test
+in `tests/test_release_build_hash_enforcement.py`. CI runs it, and the release
+workflow guide documents what it proves. The release helpers' public surface is
+`main`, `build_release`, `BuildRecipe` and `BuildAdapters` in
+`scripts/release_wheel.py`, and `verify` and `main` in
+`scripts/verify_build_distributions.py`; the release workflow guide describes
+the recipe and the handoff checks those functions implement.
+
 Tool environments are separate as well. `uv tool run` and `uv run --no-project`
 do not use the project lock. A future `uvx cibuildwheel` invocation would have
 its own tool environment; the current release workflow does not use it. Pins
@@ -833,9 +841,10 @@ docstring. The same test holds the pin, the flags, the targets, CI's uv setup
 and the failing paths of the target. `make typecheck` runs
 `ty check --extra-search-path .` against `falcon_pachinko`, `tests`, `tools`,
 and the release helpers `scripts/release_assets.py`,
-`scripts/release_assets_cli.py`, `scripts/release_version.py` and
-`scripts/release_provenance.py`. These are the complete local and CI checks;
-they need no wrapper or second manual step.
+`scripts/release_assets_cli.py`, `scripts/release_version.py`,
+`scripts/release_provenance.py`, `scripts/release_wheel.py` and
+`scripts/verify_build_distributions.py`. These are the complete local and CI
+checks; they need no wrapper or second manual step.
 
 Ruff is pinned at 0.16.4 via `RUFF_VERSION` in the Makefile, and the same
 version is installed in `.github/workflows/ci.yml` with

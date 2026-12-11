@@ -108,21 +108,49 @@ class BuildRunner(typ.Protocol):
 
 
 @dc.dataclass(frozen=True, slots=True)
-class BuildAdapters:
-    """The process boundary the release recipe runs through."""
+class StageRecord:
+    """One measured build stage.
 
-    build: BuildRunner
-    clear: cabc.Callable[[pathlib.Path], None]
+    ``error_name`` is set when the stage could not start or reported a
+    release-build failure; ``exit_status`` is set when the build process exited
+    non-zero. A stage with neither completed successfully.
+    """
+
+    stage: str
+    seconds: float
+    exit_status: int | None = None
+    error_name: str | None = None
 
 
-@dc.dataclass(frozen=True, slots=True)
-class BuildRecipe:
-    """The workspace, environment and adapters one release build uses."""
+def report_stage(record: StageRecord) -> None:
+    """Emit the GitHub Actions annotation for one measured build stage.
 
-    workspace: pathlib.Path
-    environment: cabc.Mapping[str, str]
-    adapters: BuildAdapters
-    constraints: str = DEFAULT_CONSTRAINTS
+    Only the fixed stage label, the elapsed seconds, the outcome and — for a
+    failure — its exit status or exception class are printed. Constraints
+    contents, environment values, and filesystem paths stay out of the log.
+
+    Parameters
+    ----------
+    record : StageRecord
+        The measured stage to report.
+    """
+    if record.error_name is not None:
+        print(
+            f"::error::{record.stage} failed to start in {record.seconds:.3f}s "
+            f"({record.error_name})",
+            file=sys.stderr,
+        )
+    elif record.exit_status is not None:
+        print(
+            f"::error::{record.stage} failed in {record.seconds:.3f}s with "
+            f"exit status {record.exit_status}",
+            file=sys.stderr,
+        )
+    else:
+        print(
+            f"::notice::{record.stage} succeeded in {record.seconds:.3f}s",
+            file=sys.stderr,
+        )
 
 
 def build_command(*arguments: str, constraints: str, uv: str = "uv") -> list[str]:
@@ -281,9 +309,29 @@ def clear_build_state(workspace: pathlib.Path) -> None:
         shutil.rmtree(egg_info, ignore_errors=True)
 
 
+@dc.dataclass(frozen=True, slots=True)
+class BuildAdapters:
+    """The process boundary the release recipe runs through."""
+
+    build: BuildRunner
+    clear: cabc.Callable[[pathlib.Path], None]
+    commit_time: cabc.Callable[[pathlib.Path], str]
+    report: cabc.Callable[[StageRecord], None] = report_stage
+
+
+@dc.dataclass(frozen=True, slots=True)
+class BuildRecipe:
+    """The workspace, environment and adapters one release build uses."""
+
+    workspace: pathlib.Path
+    environment: cabc.Mapping[str, str]
+    adapters: BuildAdapters
+    constraints: str = DEFAULT_CONSTRAINTS
+
+
 #: The production process boundary, resolved once so ``main`` keeps a
 #: reference rather than calling constructors in its parameter defaults.
-DEFAULT_ADAPTERS = BuildAdapters(run_build, clear_build_state)
+DEFAULT_ADAPTERS = BuildAdapters(run_build, clear_build_state, git_commit_time)
 
 
 def compare_wheels(first: pathlib.Path, second: pathlib.Path) -> str:
@@ -353,27 +401,33 @@ def _run_stage(stage: str, arguments: tuple[str, ...], *, recipe: BuildRecipe) -
             workspace=recipe.workspace,
         )
     except OSError as error:
-        elapsed = time.perf_counter() - started
-        print(
-            f"::error::{stage} failed to start in {elapsed:.3f}s "
-            f"({type(error).__name__})",
-            file=sys.stderr,
+        recipe.adapters.report(
+            StageRecord(
+                stage,
+                time.perf_counter() - started,
+                error_name=type(error).__name__,
+            )
         )
         raise StageLaunchError(stage) from error
     except subprocess.CalledProcessError as error:
-        elapsed = time.perf_counter() - started
-        print(
-            f"::error::{stage} failed in {elapsed:.3f}s with exit status "
-            f"{error.returncode}",
-            file=sys.stderr,
+        recipe.adapters.report(
+            StageRecord(
+                stage,
+                time.perf_counter() - started,
+                exit_status=error.returncode,
+            )
         )
         raise
     except (ReleaseBuildError, DistributionVerificationError) as error:
-        elapsed = time.perf_counter() - started
-        print(f"::error::{stage} failed in {elapsed:.3f}s: {error}", file=sys.stderr)
+        recipe.adapters.report(
+            StageRecord(
+                stage,
+                time.perf_counter() - started,
+                error_name=type(error).__name__,
+            )
+        )
         raise
-    elapsed = time.perf_counter() - started
-    print(f"::notice::{stage} succeeded in {elapsed:.3f}s", file=sys.stderr)
+    recipe.adapters.report(StageRecord(stage, time.perf_counter() - started))
 
 
 def build_release(output_dir: pathlib.Path, *, recipe: BuildRecipe) -> str:
@@ -396,7 +450,9 @@ def build_release(output_dir: pathlib.Path, *, recipe: BuildRecipe) -> str:
     -----
     The function deletes every ``*.whl`` and ``*.tar.gz`` file already in
     *output_dir* before it builds, so the directory must hold only release
-    artefacts.
+    artefacts. It also creates the repeat directory beside *output_dir* and
+    clears build state in the recipe's workspace; those are the only filesystem
+    effects, and they stay within the injected workspace and output directory.
     """
     directory = (
         output_dir if output_dir.is_absolute() else recipe.workspace / output_dir
@@ -465,7 +521,7 @@ def main(
     arguments = _parser().parse_args(argv)
     base = os.environ if environ is None else environ
     try:
-        environment = build_environment(base, epoch=git_commit_time(workspace))
+        environment = build_environment(base, epoch=adapters.commit_time(workspace))
         recipe = BuildRecipe(
             workspace=workspace,
             environment=environment,

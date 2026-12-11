@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import dataclasses as dc
 import re
+import string
 import tomllib
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
@@ -471,3 +474,65 @@ def test_wildcard_pins_are_rejected() -> None:
     """A wildcard can still select an unreviewed release."""
     with pytest.raises(BuildInputError, match="wildcard"):
         exact_version(Requirement("setuptools==84.*"), "setuptools==84.*")
+
+
+_SPELLING_ALPHABET = string.ascii_lowercase + string.digits
+
+
+@st.composite
+def _project_spellings(draw: st.DrawFn) -> tuple[str, str]:
+    """Draw two spellings of one project name, differing in case and separators."""
+    parts = draw(
+        st.lists(
+            st.text(alphabet=_SPELLING_ALPHABET, min_size=1, max_size=5),
+            min_size=1,
+            max_size=4,
+        )
+    )
+    parts[0] = (
+        draw(st.text(alphabet=string.ascii_lowercase, min_size=1, max_size=1))
+        + parts[0]
+    )
+    separators = st.lists(
+        st.sampled_from("-_."),
+        min_size=len(parts) - 1,
+        max_size=len(parts) - 1,
+    )
+    first_separators = draw(separators)
+    second_separators = draw(separators)
+    first_case = draw(st.lists(st.booleans(), min_size=len(parts), max_size=len(parts)))
+    second_case = draw(
+        st.lists(st.booleans(), min_size=len(parts), max_size=len(parts))
+    )
+
+    def render(drawn_separators: list[str], upper: list[bool]) -> str:
+        """Render the parts with the drawn separators and letter case."""
+        rendered = [
+            part.upper() if flag else part
+            for part, flag in zip(parts, upper, strict=True)
+        ]
+        text = rendered[0]
+        for separator, part in zip(drawn_separators, rendered[1:], strict=True):
+            text += separator + part
+        return text
+
+    return render(first_separators, first_case), render(second_separators, second_case)
+
+
+@settings(max_examples=30, deadline=None)
+@given(spellings=_project_spellings())
+def test_constraint_names_agree_with_canonicalize_name(
+    spellings: tuple[str, str],
+) -> None:
+    """Case and separator spellings resolve to one canonical project name."""
+    requirement_spelling, constraint_spelling = spellings
+    constraints = parse_constraints(
+        f"{constraint_spelling}==1.2.3 --hash=sha256:{'a' * 64}\n"
+    )
+    expected = canonicalize_name(requirement_spelling)
+    assert set(constraints) == {expected}, (
+        "the constraints key must be the canonicalized project name"
+    )
+    assert_constraints_cover(
+        [Requirement(f"{requirement_spelling}==1.2.3")], constraints
+    )

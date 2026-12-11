@@ -10,8 +10,9 @@ so no test replaces a module global.
 
 from __future__ import annotations
 
+import os
 import pathlib
-import subprocess  # ruff: ignore[suspicious-subprocess-import] - fabricates a build's exit status
+import subprocess  # ruff: ignore[suspicious-subprocess-import] - runs fixed fixture commands
 import typing as typ
 
 import pytest
@@ -185,8 +186,17 @@ def _out_dir(arguments: tuple[str, ...]) -> pathlib.Path:
     return pathlib.Path(arguments[arguments.index("--out-dir") + 1])
 
 
+_FIXED_EPOCH = "1700000000"
+_COMMIT_EPOCH = 1700000000
+
+
 def _leave_workspace_alone(_workspace: pathlib.Path) -> None:
     """Leave the workspace's build state as it is."""
+
+
+def _fixed_commit_time(_workspace: pathlib.Path) -> str:
+    """Return a fixed commit time for recipe tests."""
+    return _FIXED_EPOCH
 
 
 def _recipe(
@@ -197,8 +207,8 @@ def _recipe(
     """Assemble a recipe whose build and cleanup steps are test doubles."""
     return release_wheel.BuildRecipe(
         workspace=workspace,
-        environment={"SOURCE_DATE_EPOCH": "1"},
-        adapters=release_wheel.BuildAdapters(build, clear),
+        environment={"SOURCE_DATE_EPOCH": _FIXED_EPOCH},
+        adapters=release_wheel.BuildAdapters(build, clear, _fixed_commit_time),
     )
 
 
@@ -246,7 +256,7 @@ def test_build_release_builds_the_wheel_twice_from_the_sdist(
     assert _out_dir(first_wheel[0]) != _out_dir(second_wheel[0]), (
         "the two wheel builds need separate output directories"
     )
-    assert all(call[2] == {"SOURCE_DATE_EPOCH": "1"} for call in calls), (
+    assert all(call[2] == {"SOURCE_DATE_EPOCH": _FIXED_EPOCH} for call in calls), (
         "every build must share the injected environment"
     )
     assert all(call[3] == workspace for call in calls), (
@@ -361,7 +371,9 @@ def test_main_reports_a_refusal(
     status = main(
         ["--output-dir", str(tmp_path)],
         environ={},
-        adapters=release_wheel.BuildAdapters(fail, _leave_workspace_alone),
+        adapters=release_wheel.BuildAdapters(
+            fail, _leave_workspace_alone, _fixed_commit_time
+        ),
     )
     annotation = capsys.readouterr().err
     expected = ("::error::", "the two wheels differ")
@@ -382,7 +394,9 @@ def test_a_stage_that_cannot_start_is_an_annotated_refusal(
     status = main(
         ["--output-dir", str(tmp_path)],
         environ={},
-        adapters=release_wheel.BuildAdapters(fail, _leave_workspace_alone),
+        adapters=release_wheel.BuildAdapters(
+            fail, _leave_workspace_alone, _fixed_commit_time
+        ),
     )
     annotation = capsys.readouterr().err
     expected = ("::error::", "sdist", "failed to start", "FileNotFoundError")
@@ -391,4 +405,122 @@ def test_a_stage_that_cannot_start_is_an_annotated_refusal(
     assert not missing, f"the annotation lacks {missing}: {annotation!r}"
     assert "/secret/path/to/uv" not in annotation, (
         "the annotation must not disclose the command path"
+    )
+
+
+def _git_workspace(tmp_path: pathlib.Path) -> pathlib.Path:
+    """Create a Git repository with one commit at a fixed timestamp."""
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - runs fixed fixture commands
+        # ruff: ignore[start-process-with-partial-path] - runs a fixed git command
+        ["git", "init", "-q", str(repository)],
+        check=True,
+    )
+    identity = {
+        "GIT_AUTHOR_NAME": "Release Test",
+        "GIT_AUTHOR_EMAIL": "release@example.com",
+        "GIT_COMMITTER_NAME": "Release Test",
+        "GIT_COMMITTER_EMAIL": "release@example.com",
+        "GIT_AUTHOR_DATE": f"{_COMMIT_EPOCH} +0000",
+        "GIT_COMMITTER_DATE": f"{_COMMIT_EPOCH} +0000",
+    }
+    subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - runs fixed fixture commands
+        # ruff: ignore[start-process-with-partial-path] - runs a fixed git command
+        [
+            "git",
+            "-C",
+            str(repository),
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "fixture",
+        ],
+        check=True,
+        env={**os.environ, **identity},
+    )
+    return repository
+
+
+def test_git_commit_time_reads_the_commit_timestamp(tmp_path: pathlib.Path) -> None:
+    """The commit clock adapter returns the repository's exact commit time."""
+    repository = _git_workspace(tmp_path)
+    assert git_commit_time(repository) == str(_COMMIT_EPOCH), (
+        "the adapter must return the commit's timestamp"
+    )
+
+
+def test_git_commit_time_rejects_non_numeric_output(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A git that reports something other than seconds is an explicit error."""
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_git = fake_bin / "git"
+    script = "#!/bin/sh" + chr(10) + "printf 'not-a-number'" + chr(10)
+    fake_git.write_text(script, encoding="utf-8")
+    fake_git.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+    with pytest.raises(CommitTimeError, match="non-numeric"):
+        git_commit_time(tmp_path)
+
+
+def test_clear_build_state_removes_only_build_outputs(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Stale build trees and egg-info are removed; other files remain."""
+    workspace = tmp_path / "workspace"
+    (workspace / "build").mkdir(parents=True)
+    (workspace / "pkg.egg-info").mkdir()
+    (workspace / "keep.txt").write_text("keep", encoding="utf-8")
+
+    release_wheel.clear_build_state(workspace)
+
+    assert not (workspace / "build").exists(), "the build tree must be removed"
+    assert not (workspace / "pkg.egg-info").exists(), (
+        "the egg-info directory must be removed"
+    )
+    assert (workspace / "keep.txt").read_text(encoding="utf-8") == "keep", (
+        "unrelated files must remain"
+    )
+
+
+def test_main_reports_success_with_the_injected_commit_time(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A successful run prints the digest and builds at the injected commit time."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    calls: list[dict[str, str]] = []
+
+    def fake_build(
+        *arguments: str,
+        constraints: str,
+        environment: cabc.Mapping[str, str],
+        workspace: pathlib.Path,
+    ) -> None:
+        """Record the environment and write the artefact the real build would."""
+        calls.append(dict(environment))
+        out_dir = _out_dir(arguments)
+        name = SDIST if "--sdist" in arguments else WHEEL
+        (out_dir / name).write_bytes(b"artefact bytes")
+
+    status = main(
+        ["--output-dir", "dist"],
+        workspace=workspace,
+        environ={},
+        adapters=release_wheel.BuildAdapters(
+            fake_build, _leave_workspace_alone, _fixed_commit_time
+        ),
+    )
+    output = capsys.readouterr()
+    digest = sha256_of(workspace / "dist" / WHEEL)
+    assert status == 0, f"unexpected exit status: {status}"
+    assert f"release wheel sha256: {digest}" in output.out, (
+        "the success path must print the shared digest"
+    )
+    assert calls, "the build adapter must have run"
+    assert all(call.get("SOURCE_DATE_EPOCH") == _FIXED_EPOCH for call in calls), (
+        "every build must receive the injected commit time"
     )

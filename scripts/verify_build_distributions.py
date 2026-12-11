@@ -124,7 +124,7 @@ def single_distribution(
 
 
 def _reject_unexpected_entries(
-    directory: pathlib.Path, expected: tuple[pathlib.Path, pathlib.Path]
+    directory: pathlib.Path, expected: tuple[str, str]
 ) -> None:
     """Refuse a directory that holds an entry other than the expected pair.
 
@@ -132,8 +132,8 @@ def _reject_unexpected_entries(
     ----------
     directory : pathlib.Path
         The directory to inspect.
-    expected : tuple of pathlib.Path
-        The two distribution paths the caller expects.
+    expected : tuple of str
+        The two distribution names the build job reported.
 
     Raises
     ------
@@ -142,7 +142,7 @@ def _reject_unexpected_entries(
         symlink. A non-file entry would otherwise slip through a file-only
         check even though this gate requires exactly the reported pair.
     """
-    allowed = {path.name for path in expected}
+    allowed = set(expected)
     unexpected = tuple(
         sorted(path.name for path in directory.iterdir() if path.name not in allowed)
     )
@@ -198,9 +198,11 @@ def verify(
         The source distribution name and digest the build job reported.
 
     """
+    # Reject by the reported names before globbing, so an extra wheel or sdist
+    # is classified as the unexpected entry it is rather than a count error.
+    _reject_unexpected_entries(directory, (wheel.name, sdist.name))
     wheel_path = single_distribution(directory, "*.whl", "wheel")
     sdist_path = single_distribution(directory, "*.tar.gz", "source distribution")
-    _reject_unexpected_entries(directory, (wheel_path, sdist_path))
     _check_identity(wheel_path, wheel, "wheel")
     _check_identity(sdist_path, sdist, "source distribution")
 
