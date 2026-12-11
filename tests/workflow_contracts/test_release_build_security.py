@@ -30,6 +30,7 @@ _BUILD_COMMAND = re.compile(
 _EXACT_UV_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 _VERIFY_SCRIPT = "verify_build_distributions.py"
 _DIGEST_OUTPUTS = ("wheel-name", "wheel-sha256", "sdist-name", "sdist-sha256")
+_BUILD_ACTION = "./.github/actions/pure-python-wheel"
 
 
 class MissingSetupUvError(AssertionError):
@@ -436,12 +437,57 @@ def test_unrelated_commands_are_not_builds(command: str) -> None:
     assert not _BUILD_COMMAND.search(command), f"{command!r} is not a build"
 
 
+def assert_publication_steps_do_not_rebuild(
+    declared: list[dict[str, object]], where: str
+) -> None:
+    """Require publication steps to consume the artefact without rebuilding.
+
+    Parameters
+    ----------
+    declared : list of dict of str to object
+        The workflow steps to inspect.
+    where : str
+        The location named in a failure. A step that calls the build action or
+        runs a build command fails the corresponding assertion.
+    """
+    for index, step in enumerate(declared):
+        assert step.get("uses") != _BUILD_ACTION, (
+            f"{where} step {index} must not call the build action"
+        )
+        script = step.get("run")
+        if isinstance(script, str):
+            assert not _BUILD_COMMAND.search(script), (
+                f"{where} step {index} runs a build command: {script!r}"
+            )
+
+
 def test_publication_jobs_never_run_a_build_command() -> None:
     """A write-scoped job consumes the verified artefact; it never rebuilds."""
     for name in ("attest", "draft-release", "publish-pypi", "publish-release"):
-        for step in steps(RELEASE, name):
-            script = step.get("run")
-            if isinstance(script, str):
-                assert not _BUILD_COMMAND.search(script), (
-                    f"{RELEASE}:{name} runs a build command: {script!r}"
-                )
+        assert_publication_steps_do_not_rebuild(
+            steps(RELEASE, name), f"{RELEASE}:{name}"
+        )
+
+
+@pytest.mark.parametrize(
+    "step_definition",
+    [
+        {"uses": _BUILD_ACTION},
+        {"run": "make release-wheel"},
+        {"run": "python3 -m scripts.release_wheel"},
+    ],
+    ids=["composite-action", "make-target", "module"],
+)
+def test_a_publication_step_that_rebuilds_is_refused(
+    step_definition: dict[str, object],
+) -> None:
+    """Every rebuild route, including the composite action, is refused."""
+    with pytest.raises(AssertionError):
+        assert_publication_steps_do_not_rebuild([step_definition], "fixture.yml")
+
+
+def test_a_publication_step_that_only_consumes_is_accepted() -> None:
+    """An ordinary upload step is not mistaken for a rebuild."""
+    assert_publication_steps_do_not_rebuild(
+        [{"run": "gh release upload v1.2.3 dist/*"}], "fixture.yml"
+    )

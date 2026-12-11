@@ -119,6 +119,14 @@ def test_every_build_command_is_verified() -> None:
     assert "--no-build-isolation" not in command, "the release build must stay isolated"
 
 
+def test_the_build_command_honours_the_uv_override() -> None:
+    """An explicitly selected uv executable is the one the build runs."""
+    command = build_command(
+        "--sdist", constraints="build-constraints.txt", uv="/opt/uv"
+    )
+    assert command[0] == "/opt/uv", "the environment's UV override must be honoured"
+
+
 def test_the_build_environment_sets_the_commit_time() -> None:
     """The commit time is injected into a copy of the inherited environment."""
     environment = build_environment({"PATH": "/bin"}, epoch="7")
@@ -355,7 +363,32 @@ def test_main_reports_a_refusal(
         environ={},
         adapters=release_wheel.BuildAdapters(fail, _leave_workspace_alone),
     )
+    annotation = capsys.readouterr().err
+    expected = ("::error::", "the two wheels differ")
+    missing = [text for text in expected if text not in annotation]
     assert status == 1, f"unexpected exit status: {status}"
-    assert "::error::" in capsys.readouterr().err, (
-        "the refusal must be annotated for GitHub Actions"
+    assert not missing, f"the annotation lacks {missing}: {annotation!r}"
+
+
+def test_a_stage_that_cannot_start_is_an_annotated_refusal(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A process launch failure reports the stage without leaking its details."""
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        """Stand in for a build command that cannot be started."""
+        raise FileNotFoundError("/secret/path/to/uv")
+
+    status = main(
+        ["--output-dir", str(tmp_path)],
+        environ={},
+        adapters=release_wheel.BuildAdapters(fail, _leave_workspace_alone),
+    )
+    annotation = capsys.readouterr().err
+    expected = ("::error::", "sdist", "failed to start", "FileNotFoundError")
+    missing = [text for text in expected if text not in annotation]
+    assert status == 1, f"unexpected exit status: {status}"
+    assert not missing, f"the annotation lacks {missing}: {annotation!r}"
+    assert "/secret/path/to/uv" not in annotation, (
+        "the annotation must not disclose the command path"
     )

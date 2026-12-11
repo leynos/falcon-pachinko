@@ -61,6 +61,14 @@ class CommitTimeError(ReleaseBuildError):
     """The workspace's commit timestamp could not be read."""
 
 
+class StageLaunchError(ReleaseBuildError):
+    """A build stage could not start its process."""
+
+    def __init__(self, stage: str) -> None:
+        """Build the exception message."""
+        super().__init__(f"{stage} could not start the build command")
+
+
 class WheelNameMismatchError(ReleaseBuildError):
     """The two wheel builds produced different file names."""
 
@@ -117,7 +125,7 @@ class BuildRecipe:
     constraints: str = DEFAULT_CONSTRAINTS
 
 
-def build_command(*arguments: str, constraints: str) -> list[str]:
+def build_command(*arguments: str, constraints: str, uv: str = "uv") -> list[str]:
     """Return the uv command for one isolated, hash-verified build.
 
     Parameters
@@ -126,6 +134,9 @@ def build_command(*arguments: str, constraints: str) -> list[str]:
         The build arguments, such as ``--sdist`` or the sdist path.
     constraints : str
         The constraints file naming and hashing every build requirement.
+    uv : str
+        The uv executable. Callers pass the environment's ``UV`` override so
+        an explicitly selected uv is the one that runs.
 
     Returns
     -------
@@ -135,7 +146,7 @@ def build_command(*arguments: str, constraints: str) -> list[str]:
         drop one of them.
     """
     return [
-        "uv",
+        uv,
         "build",
         *arguments,
         "--build-constraint",
@@ -206,7 +217,11 @@ def run_build(
     if disabled:
         raise BuildIsolationDisabledError(disabled)
     subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - executes only the configured uv command
-        build_command(*arguments, constraints=constraints),
+        build_command(
+            *arguments,
+            constraints=constraints,
+            uv=environment.get("UV", "uv"),
+        ),
         check=True,
         cwd=workspace,
         env=dict(environment),
@@ -322,6 +337,8 @@ def _run_stage(stage: str, arguments: tuple[str, ...], *, recipe: BuildRecipe) -
     ------
     subprocess.CalledProcessError
         If the build exits non-zero.
+    StageLaunchError
+        If the build process cannot be started.
     ReleaseBuildError
         If the build runner reports a release-build failure.
     DistributionVerificationError
@@ -335,6 +352,14 @@ def _run_stage(stage: str, arguments: tuple[str, ...], *, recipe: BuildRecipe) -
             environment=recipe.environment,
             workspace=recipe.workspace,
         )
+    except OSError as error:
+        elapsed = time.perf_counter() - started
+        print(
+            f"::error::{stage} failed to start in {elapsed:.3f}s "
+            f"({type(error).__name__})",
+            file=sys.stderr,
+        )
+        raise StageLaunchError(stage) from error
     except subprocess.CalledProcessError as error:
         elapsed = time.perf_counter() - started
         print(
