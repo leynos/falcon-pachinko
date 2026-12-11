@@ -1032,13 +1032,17 @@ or supervision.
 
 Observation is optional and backend-agnostic. Pass an object implementing
 `AnnouncementObserver` to receive one `announcement.consume` span around the
-wait for the next feed event — idle time is part of that wait, because queue
-age before dequeue is not observable at this boundary — and one
-`announcement.deliver` span for every announcement, including one whose room
-currently has no recipients. Delivery failures are counted with the bounded
-outcome `disconnected` or `timeout`, and an `announcement.events.dropped` count
-is emitted only when an event had been dequeued and its delivery was abandoned.
-Restarts are counted with `announcement.worker.restarts`.
+wait for the next feed event, and one `announcement.deliver` span for every
+dequeued announcement. The delivery span covers the room snapshot and every
+send, so it is also emitted for an empty room and for a snapshot failure.
+`announcement.queue_to_delivery` records the duration from the feed's enqueue
+timestamp to delivery completion, once per dequeued announcement, including an
+empty room or a failed delivery; it excludes idle time before publication.
+Delivery failures are counted per affected recipient with the bounded outcome
+`disconnected` or `timeout`, so one recipient whose send raises a group of two
+disconnects counts once. An `announcement.events.dropped` count is emitted only
+when an event had been dequeued and its delivery was abandoned. Restarts are
+counted with `announcement.worker.restarts`.
 
 Observations never include workspace identifiers, connection identifiers,
 payloads, or exception values; a span always finishes without receiving the

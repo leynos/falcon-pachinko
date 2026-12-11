@@ -70,20 +70,25 @@ Unexpected failures are logged with `logger.exception` and restart the loop. An
 announcement dequeued at the moment of an unexpected failure is dropped, not
 replayed: the reference application treats delivery as best effort and does not
 buffer for retry. Observation is optional and never authoritative:
-`announcement.consume` spans the wait for the next feed event, including idle
-time, because queue age before dequeue is not visible at this boundary;
-`announcement.deliver` is emitted for every announcement, including one whose
-room has no recipients. Delivery failures are counted by the bounded outcomes
-`disconnected` and `timeout`, a dropped event is counted only after a
-successful dequeue whose delivery was abandoned, and restarts have their own
-counter. Observer calls are isolated so a telemetry fault is logged at DEBUG
-and cannot change delivery, supervision, or cancellation. Spans finish without
-the worker's exception or traceback, and no observation carries a workspace or
-connection identifier, payload, or exception value.
+`announcement.consume` spans only the wait for the next feed event;
+`announcement.deliver` covers the room snapshot and every send, so it is
+emitted for every dequeued announcement, including an empty room or a snapshot
+failure. `announcement.queue_to_delivery` records the duration from the
+`AnnouncementFeed` enqueue timestamp to delivery completion, once per dequeued
+announcement, including an empty room or a failed delivery; it excludes idle
+time before publication. Delivery failures are counted per affected recipient
+by the bounded outcomes `disconnected` and `timeout`, a dropped event is
+counted only after a successful dequeue whose delivery was abandoned, and
+restarts have their own counter. Observer calls are isolated so a telemetry
+fault is logged at DEBUG and cannot change delivery, supervision, or
+cancellation. Spans finish without the worker's exception or traceback, and no
+observation carries a workspace or connection identifier, payload, or exception
+value.
 
-`_classify_failures` walks nested `BaseExceptionGroup` leaves, so a recipient
-that reports its own group of disconnects or timeouts remains an expected
-delivery failure, while an unexpected leaf in the same group is supervised.
+`_failure_outcomes` walks each recipient's nested `BaseExceptionGroup` leaves
+and reduces them to a set of bounded outcomes, so a recipient that reports its
+own group of disconnects or timeouts remains an expected delivery failure and
+counts once, while an unexpected leaf in the same group is supervised.
 Non-`Exception` leaves such as cancellation are re-raised.
 
 ## WebSocket session lifecycle

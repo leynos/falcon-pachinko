@@ -907,12 +907,13 @@ that the extension point is concrete rather than aspirational. Its
 
 3. **Expected failures are absorbed.** `falcon.WebSocketDisconnected` and send
    timeouts describe ordinary recipient churn, not a worker defect. Both are
-   counted and logged at DEBUG with the affected count, and the consuming loop
-   continues. Nested `BaseExceptionGroup` leaves are classified individually,
-   so a recipient that reports its own group of expected failures stays an
-   expected delivery failure. A mixed result still re-raises any unexpected
-   failure after the expected ones have been counted, and non-`Exception`
-   leaves such as cancellation are re-raised.
+   counted per affected recipient, logged at DEBUG with the affected count, and
+   the consuming loop continues. Nested `BaseExceptionGroup` leaves are reduced
+   to a set of outcomes for each recipient, so a recipient that reports its own
+   group of expected failures stays an expected delivery failure and counts
+   once. A mixed result still re-raises any unexpected failure after the
+   expected ones have been counted, and non-`Exception` leaves such as
+   cancellation are re-raised.
 
 4. **Backend failures are not recipient failures.** Room membership is resolved
    through `connections()` and the same snapshot feeds every send, so there is
@@ -953,12 +954,15 @@ that the extension point is concrete rather than aspirational. Its
    `examples/reference_app/observability.py` and accepts one as an optional
    worker option. The default `NullAnnouncementObserver` discards every
    observation. A host adapter can emit an `announcement.consume` span around
-   the wait for the next feed event — idle time is included because queue age
-   before dequeue is not observable at this boundary — and an
-   `announcement.deliver` span for every announcement, including one whose room
-   has no recipients. Delivery failures are counted with the bounded outcomes
-   `disconnected` and `timeout`; `announcement.events.dropped` is counted only
-   after a successful dequeue whose delivery was abandoned, and
+   the wait for the next feed event, and an `announcement.deliver` span for
+   every dequeued announcement. The delivery span covers the room snapshot and
+   every send, so it is emitted for an empty room and for a snapshot failure.
+   `announcement.queue_to_delivery` records the duration from the feed's
+   enqueue timestamp to delivery completion, once per dequeued announcement,
+   including an empty room or a failed delivery; it excludes idle time before
+   publication. Delivery failures are counted per affected recipient with the
+   bounded outcomes `disconnected` and `timeout`; `announcement.events.dropped`
+   is counted only after a successful dequeue whose delivery was abandoned, and
    `announcement.worker.restarts` counts loop restarts. No observation carries
    a workspace or connection identifier, payload, or exception value, and span
    exits never receive the worker's exception or traceback. Observer calls are
