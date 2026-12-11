@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import typing as typ
 
@@ -11,6 +10,8 @@ from examples.reference_app.resources import _workspace_room
 from examples.reference_app.workers import announcement_worker
 
 if typ.TYPE_CHECKING:
+    import contextlib
+
     import pytest
 
     from examples.reference_app.services import AnnouncementFeed
@@ -38,6 +39,26 @@ class RecordingSleep:
         self.delays.append(delay)
 
 
+class _RecordingSpan:
+    """Context manager that records the arguments passed to ``__exit__``."""
+
+    def __init__(self, exits: list[tuple[object, object, object]]) -> None:
+        """Keep the list that receives each exit argument tuple."""
+        self._exits = exits
+
+    def __enter__(self) -> None:
+        """Enter the span."""
+
+    def __exit__(
+        self,
+        exc_type: object,
+        exc: object,
+        traceback: object,
+    ) -> None:
+        """Record the exit arguments."""
+        self._exits.append((exc_type, exc, traceback))
+
+
 class RecordingObserver:
     """Observer double that records spans and bounded counters."""
 
@@ -45,14 +66,14 @@ class RecordingObserver:
         """Initialise empty observation logs."""
         self.spans: list[str] = []
         self.failures: list[tuple[str, int]] = []
+        self.exits: list[tuple[object, object, object]] = []
         self.dropped = 0
         self.restarts = 0
 
-    # pylint: disable-next=trivial-attribute-wrapper  # recording the operation is this stub's entire purpose
     def span(self, operation: str) -> contextlib.AbstractContextManager[None]:
-        """Record the span operation and return a no-op context."""
+        """Record the span operation and return a recording context."""
         self.spans.append(operation)
-        return contextlib.nullcontext()
+        return _RecordingSpan(self.exits)
 
     def record_delivery_failure(self, outcome: str, count: int) -> None:
         """Record one bounded delivery-failure observation."""

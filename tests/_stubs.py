@@ -91,10 +91,13 @@ class DisconnectingWebSocket(RecordingWebSocket):
         """Initialise the stub with the close code a dropped peer reports."""
         super().__init__()
         self.close_code = close_code
+        self.attempts = 0
 
     @typ.override
     async def send_media(self, data: object) -> None:
-        """Fail the send the way an abandoned recipient does."""
+        """Count the attempt, then fail the way an abandoned recipient does."""
+        del data
+        self.attempts += 1
         raise falcon.WebSocketDisconnected(code=self.close_code)
 
 
@@ -142,6 +145,22 @@ class AlwaysFailingWebSocket(RecordingWebSocket):
         del data
         msg = "recipient send failed"
         raise RuntimeError(msg)
+
+
+class GroupFailingWebSocket(RecordingWebSocket):
+    """WebSocket stub that raises one ExceptionGroup of caller-supplied leaves."""
+
+    def __init__(self, *leaves: Exception) -> None:
+        """Initialise the stub with the leaves its send failure reports."""
+        super().__init__()
+        self._leaves = leaves
+
+    @typ.override
+    async def send_media(self, data: object) -> None:
+        """Raise one ExceptionGroup containing the configured leaves."""
+        del data
+        msg = "recipient group failure"
+        raise ExceptionGroup(msg, list(self._leaves))
 
 
 class BlockingWebSocket(RecordingWebSocket):

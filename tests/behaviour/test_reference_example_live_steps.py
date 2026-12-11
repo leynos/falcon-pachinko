@@ -437,6 +437,10 @@ def then_live_workspace_announcements(context: LiveReferenceContext) -> None:
             )
     recipient = context.injected_recipient
     assert recipient is not None, "the scenario must inject the failing recipient"
+    assert recipient.attempts >= 2, (
+        "the injected recipient must have failed an atlas send before the later "
+        "announcements were delivered"
+    )
     assert not recipient.messages, "the failing recipient must not record a delivery"
 
 

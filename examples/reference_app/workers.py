@@ -119,12 +119,18 @@ class _SafeSpan:
         exc: BaseException | None,
         traceback: types.TracebackType | None,
     ) -> None:
-        """Finish the span without suppressing the worker's exception."""
+        """Finish the span without exposing or suppressing an exception.
+
+        The observer boundary excludes exception values and tracebacks, so the
+        span always finishes as a success. The worker's own ERROR record keeps
+        the failure and its traceback for operators.
+        """
+        del exc_type, exc, traceback
         span = self._span
         if span is None:
             return
         try:
-            span.__exit__(exc_type, exc, traceback)
+            span.__exit__(None, None, None)
         except Exception:
             logger.debug("Announcement observer failed to finish a span", exc_info=True)
 
@@ -143,8 +149,10 @@ def _classify_failures(
 ) -> tuple[int, int, list[BaseException]]:
     """Count expected failures and collect the ones that need supervision.
 
-    Cancellation and other non-``Exception`` failures are re-raised rather than
-    absorbed as recipient failures.
+    Nested ``BaseExceptionGroup`` leaves are classified individually, so a
+    recipient that reports its own group of disconnects or timeouts stays an
+    expected delivery failure. Cancellation and other non-``Exception`` leaves
+    are re-raised rather than absorbed.
 
     Returns
     -------
@@ -154,8 +162,12 @@ def _classify_failures(
     disconnected = 0
     timeouts = 0
     unexpected: list[BaseException] = []
-    for failure in failures:
+    pending = list(failures)
+    while pending:
+        failure = pending.pop()
         match failure:
+            case BaseExceptionGroup():
+                pending.extend(failure.exceptions)
             case falcon.WebSocketDisconnected():
                 disconnected += 1
             case TimeoutError():
@@ -240,27 +252,16 @@ async def _deliver_announcement(
     Room membership is resolved once, before any send. A backend failure while
     listing recipients therefore propagates to the supervising loop instead of
     being counted as a recipient that stopped accepting frames, and every send
-    below uses that same snapshot.
+    below uses that same snapshot. A delivery span is emitted for every
+    announcement, including one whose room currently has no recipients, so span
+    counts match dequeued events.
     """
     room = _workspace_room(workspace_id)
     recipients = [websocket async for websocket in conn_mgr.connections(room=room)]
-    if not recipients:
-        return
     with _SafeSpan(policy.observer, DELIVER_SPAN):
+        if not recipients:
+            return
         await _send_announcement(recipients, payload, policy)
-
-
-async def _consume_announcements(
-    *,
-    conn_mgr: WebSocketConnectionManager,
-    announcement_feed: AnnouncementFeed,
-    policy: _DeliveryPolicy,
-) -> None:
-    """Broadcast queued announcements until the worker is cancelled."""
-    while True:
-        with _SafeSpan(policy.observer, CONSUME_SPAN):
-            workspace_id, payload = await announcement_feed.next_event()
-            await _deliver_announcement(conn_mgr, workspace_id, payload, policy)
 
 
 async def _run_announcement_worker(
@@ -271,12 +272,16 @@ async def _run_announcement_worker(
 ) -> None:
     """Consume announcements, restarting the loop after unexpected failures."""
     while True:
+        event_dequeued = False
         try:
-            await _consume_announcements(
-                conn_mgr=conn_mgr,
-                announcement_feed=announcement_feed,
-                policy=policy,
-            )
+            # The consume span covers the wait for the next feed event, which
+            # includes time the consumer spends idle. That is the queue latency
+            # this worker can observe; queue age before dequeue is not visible
+            # at this boundary.
+            with _SafeSpan(policy.observer, CONSUME_SPAN):
+                workspace_id, payload = await announcement_feed.next_event()
+            event_dequeued = True
+            await _deliver_announcement(conn_mgr, workspace_id, payload, policy)
         except Exception:
             # This consumer serves every workspace, so any escaping delivery
             # failure would permanently stop unrelated users' announcements.
@@ -284,7 +289,8 @@ async def _run_announcement_worker(
                 "Announcement worker failed; restarting in %s seconds",
                 policy.restart_delay,
             )
-            _observe(policy.observer.record_dropped_event)
+            if event_dequeued:
+                _observe(policy.observer.record_dropped_event)
             await policy.sleep(policy.restart_delay)
             _observe(policy.observer.record_restart)
 

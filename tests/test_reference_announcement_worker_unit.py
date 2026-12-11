@@ -9,15 +9,10 @@ import math
 import time
 import typing as typ
 
+import falcon
 import pytest
 import pytest_asyncio
 
-from examples.reference_app.observability import (
-    CONSUME_SPAN,
-    DELIVER_SPAN,
-    OUTCOME_DISCONNECTED,
-    OUTCOME_TIMEOUT,
-)
 from examples.reference_app.services import AnnouncementFeed
 from examples.reference_app.workers import announcement_worker
 from falcon_pachinko.websocket import WebSocketConnectionManager
@@ -27,8 +22,6 @@ from tests._reference_worker_support import (
     RESTART_DELAY,
     SEND_TIMEOUT,
     WORKER_LOGGER,
-    FailingObserver,
-    RecordingObserver,
     RecordingSleep,
     debug_messages,
     error_records,
@@ -37,10 +30,10 @@ from tests._reference_worker_support import (
     wait_for_event,
 )
 from tests._stubs import (
-    AlwaysFailingWebSocket,
     BlockingWebSocket,
     DisconnectingWebSocket,
     FailingOnceWebSocket,
+    GroupFailingWebSocket,
     RecordingWebSocket,
     SignallingWebSocket,
     SnapshotTimeoutBackend,
@@ -194,6 +187,8 @@ def _faulty_recipient(kind: str) -> RecordingWebSocket:
     """Build the faulty recipient double named by a generated fault kind."""
     if kind == "disconnect":
         return DisconnectingWebSocket()
+    if kind == "group":
+        return GroupFailingWebSocket(falcon.WebSocketDisconnected(1001), TimeoutError())
     return BlockingWebSocket(started=asyncio.Event())
 
 
@@ -204,6 +199,13 @@ def _faulty_recipient(kind: str) -> RecordingWebSocket:
         (("timeout", "timeout"), ("Skipped 2 unresponsive recipient(s)",)),
         (
             ("timeout", "disconnect"),
+            (
+                "Skipped 1 disconnected recipient(s)",
+                "Skipped 1 unresponsive recipient(s)",
+            ),
+        ),
+        (
+            ("group",),
             (
                 "Skipped 1 disconnected recipient(s)",
                 "Skipped 1 unresponsive recipient(s)",
@@ -475,6 +477,89 @@ async def test_mixed_group_reports_unexpected_leaf_and_resumes(
 
 
 @pytest.mark.asyncio
+async def test_mixed_exception_group_from_one_recipient_is_supervised(
+    controller: WorkerController,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An unexpected leaf beside an expected leaf must still restart."""
+    feed = AnnouncementFeed()
+    conn_mgr = WebSocketConnectionManager()
+    zephyr_received = asyncio.Event()
+    zephyr_healthy = SignallingWebSocket(expected=1, received=zephyr_received)
+    grouped = GroupFailingWebSocket(
+        falcon.WebSocketDisconnected(1001), RuntimeError("recipient broke")
+    )
+    await register(conn_mgr, "atlas-grouped", grouped, "atlas")
+    await register(conn_mgr, "zephyr-healthy", zephyr_healthy, "zephyr")
+    sleep = RecordingSleep()
+
+    caplog.set_level(logging.DEBUG, logger=WORKER_LOGGER)
+    await controller.start(
+        announcement_worker,
+        conn_mgr=conn_mgr,
+        announcement_feed=feed,
+        restart_delay=RESTART_DELAY,
+        sleep=sleep,
+    )
+    await feed.publish("atlas", {"seq": 1})
+    await feed.publish("zephyr", {"seq": 2})
+
+    await wait_for_event(zephyr_received, "delivery after the restart")
+    await controller.stop()
+
+    assert zephyr_healthy.messages == [{"seq": 2}], (
+        "delivery must continue after the unexpected group leaf"
+    )
+    assert sleep.delays == [RESTART_DELAY], (
+        "the unexpected group leaf must restart the consuming loop"
+    )
+    assert len(error_records(caplog)) == 1, (
+        "the unexpected group leaf must be reported exactly once"
+    )
+    assert "Skipped 1 disconnected recipient(s)" in debug_messages(caplog), (
+        "the expected group leaf must still be counted before supervision"
+    )
+
+
+@pytest.mark.asyncio
+async def test_configured_timeout_reaches_the_per_send_deadline(
+    controller: WorkerController,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The configured deadline value must reach ``asyncio.wait_for`` unchanged."""
+    feed = AnnouncementFeed()
+    conn_mgr = WebSocketConnectionManager()
+    started = asyncio.Event()
+    blocking = BlockingWebSocket(started=started)
+    await register(conn_mgr, "atlas-blocking", blocking, "atlas")
+    recorded: list[float | None] = []
+    original_wait_for = asyncio.wait_for
+
+    async def recording_wait_for(
+        awaitable: cabc.Awaitable[object],
+        timeout: float | None,  # ruff: ignore[async-function-with-timeout] - records the deadline it is given
+    ) -> object:
+        """Record the requested deadline and delegate to the real wait."""
+        recorded.append(timeout)
+        return await original_wait_for(awaitable, timeout)
+
+    monkeypatch.setattr(asyncio, "wait_for", recording_wait_for)
+    await controller.start(
+        announcement_worker,
+        conn_mgr=conn_mgr,
+        announcement_feed=feed,
+        send_timeout=SEND_TIMEOUT,
+    )
+    await feed.publish("atlas", {"seq": 1})
+    await wait_for_event(blocking.cancelled, "the configured per-send deadline")
+    await controller.stop()
+
+    assert recorded.count(SEND_TIMEOUT) == 1, (
+        "the configured send_timeout must reach the per-send deadline exactly"
+    )
+
+
+@pytest.mark.asyncio
 async def test_stop_during_empty_feed_wait_is_cancelled_cleanly(
     controller: WorkerController,
     caplog: pytest.LogCaptureFixture,
@@ -577,157 +662,3 @@ async def test_stop_during_restart_delay_is_cancelled_cleanly(
     assert len(error_records(caplog)) == 1, (
         "only the failure that triggered the restart may be reported"
     )
-
-
-@pytest.mark.asyncio
-async def test_observer_records_bounded_delivery_observations(
-    controller: WorkerController,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Delivery failures must reach the observer with fixed labels and counts."""
-    feed = AnnouncementFeed()
-    conn_mgr = WebSocketConnectionManager()
-    observer = RecordingObserver()
-    atlas_received = asyncio.Event()
-    atlas_healthy = SignallingWebSocket(expected=2, received=atlas_received)
-    zephyr_received = asyncio.Event()
-    zephyr_healthy = SignallingWebSocket(expected=1, received=zephyr_received)
-    await register(conn_mgr, "atlas-healthy", atlas_healthy, "atlas")
-    await register(conn_mgr, "atlas-gone", DisconnectingWebSocket(), "atlas")
-    await register(
-        conn_mgr, "atlas-slow", BlockingWebSocket(started=asyncio.Event()), "atlas"
-    )
-    await register(conn_mgr, "zephyr-healthy", zephyr_healthy, "zephyr")
-
-    caplog.set_level(logging.DEBUG, logger=WORKER_LOGGER)
-    await controller.start(
-        announcement_worker,
-        conn_mgr=conn_mgr,
-        announcement_feed=feed,
-        send_timeout=SEND_TIMEOUT,
-        restart_delay=RESTART_DELAY,
-        observer=observer,
-    )
-    await feed.publish("atlas", {"seq": 1})
-    await feed.publish("atlas", {"seq": 2})
-    await feed.publish("zephyr", {"seq": 3})
-
-    await wait_for_event(atlas_received, "atlas announcements")
-    await wait_for_event(zephyr_received, "the zephyr announcement")
-    await controller.stop()
-
-    per_announcement = [(OUTCOME_DISCONNECTED, 1), (OUTCOME_TIMEOUT, 1)]
-    assert observer.failures == per_announcement * 2, (
-        "each expected failure kind must be counted separately per announcement"
-    )
-    assert observer.dropped == 0, "expected failures must not count a dropped event"
-    assert observer.restarts == 0, "expected failures must not count a restart"
-    assert observer.spans == [CONSUME_SPAN, DELIVER_SPAN] * 3, (
-        "each announcement must produce one consume span and one delivery span"
-    )
-
-
-@pytest.mark.asyncio
-async def test_observer_records_dropped_event_and_restart(
-    controller: WorkerController,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """An unexpected failure must count one dropped event and one restart."""
-    feed = AnnouncementFeed()
-    conn_mgr = WebSocketConnectionManager()
-    observer = RecordingObserver()
-    zephyr_received = asyncio.Event()
-    zephyr_healthy = SignallingWebSocket(expected=1, received=zephyr_received)
-    await register(conn_mgr, "atlas-failing", AlwaysFailingWebSocket(), "atlas")
-    await register(conn_mgr, "zephyr-healthy", zephyr_healthy, "zephyr")
-    sleep = RecordingSleep()
-
-    caplog.set_level(logging.DEBUG, logger=WORKER_LOGGER)
-    await controller.start(
-        announcement_worker,
-        conn_mgr=conn_mgr,
-        announcement_feed=feed,
-        restart_delay=RESTART_DELAY,
-        sleep=sleep,
-        observer=observer,
-    )
-    await feed.publish("atlas", {"seq": 1})
-    await feed.publish("zephyr", {"seq": 2})
-
-    await wait_for_event(zephyr_received, "delivery after the restart")
-    await controller.stop()
-
-    assert observer.dropped == 1, "the in-flight announcement must count as dropped"
-    assert observer.restarts == 1, "the supervising loop must count its restart"
-    assert not observer.failures, (
-        "an unexpected failure must not be counted as a recipient failure"
-    )
-
-
-@pytest.mark.asyncio
-async def test_observer_failures_do_not_interrupt_delivery_or_supervision(
-    controller: WorkerController,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A failing telemetry sink must not change delivery or recovery."""
-    feed = AnnouncementFeed()
-    conn_mgr = WebSocketConnectionManager()
-    zephyr_received = asyncio.Event()
-    zephyr_healthy = SignallingWebSocket(expected=1, received=zephyr_received)
-    await register(conn_mgr, "atlas-failing", AlwaysFailingWebSocket(), "atlas")
-    await register(conn_mgr, "zephyr-healthy", zephyr_healthy, "zephyr")
-    sleep = RecordingSleep()
-
-    caplog.set_level(logging.DEBUG, logger=WORKER_LOGGER)
-    await controller.start(
-        announcement_worker,
-        conn_mgr=conn_mgr,
-        announcement_feed=feed,
-        restart_delay=RESTART_DELAY,
-        sleep=sleep,
-        observer=FailingObserver(),
-    )
-    await feed.publish("atlas", {"seq": 1})
-    await feed.publish("zephyr", {"seq": 2})
-
-    await wait_for_event(zephyr_received, "delivery with a failing observer")
-    await controller.stop()
-
-    assert zephyr_healthy.messages == [{"seq": 2}], (
-        "delivery must continue when the observer raises"
-    )
-    assert sleep.delays == [RESTART_DELAY], (
-        "supervision must continue when the observer raises"
-    )
-    assert len(error_records(caplog)) == 1, (
-        "only the delivery failure may be logged at error level"
-    )
-    assert any(
-        "Announcement observer" in message for message in debug_messages(caplog)
-    ), "observer failures must be isolated and reported at debug level"
-
-
-@pytest.mark.asyncio
-async def test_stop_with_observer_cancels_cleanly(
-    controller: WorkerController,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Cancellation must propagate while an observer span is active."""
-    feed = AnnouncementFeed()
-    conn_mgr = WebSocketConnectionManager()
-    observer = RecordingObserver()
-
-    caplog.set_level(logging.DEBUG, logger=WORKER_LOGGER)
-    task = await start_worker(
-        controller,
-        conn_mgr,
-        feed,
-        restart_delay=RESTART_DELAY,
-        observer=observer,
-    )
-    await asyncio.sleep(0)
-    await controller.stop()
-
-    assert task.cancelled(), "cancellation must stop the worker with an observer"
-    assert observer.restarts == 0, "shutdown must not count a restart"
-    assert error_records(caplog) == [], "cancellation must not be logged as an error"
