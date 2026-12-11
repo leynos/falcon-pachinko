@@ -1031,14 +1031,19 @@ so a misconfigured policy fails startup instead of silently disabling delivery
 or supervision.
 
 Observation is optional and backend-agnostic. Pass an object implementing
-`AnnouncementObserver` to receive one `announcement.consume` span and one
-`announcement.deliver` span per announcement, delivery-failure counts labelled
-with the bounded outcome `disconnected` or `timeout`, one
-`announcement.events.dropped` count per abandoned event, and one
-`announcement.worker.restarts` count per restart. Observations never include
-workspace identifiers, connection identifiers, payloads, or exception values.
-An observer that raises is logged at debug level and never affects delivery,
-supervision, or cancellation.
+`AnnouncementObserver` to receive one `announcement.consume` span around the
+wait for the next feed event — idle time is part of that wait, because queue
+age before dequeue is not observable at this boundary — and one
+`announcement.deliver` span for every announcement, including one whose room
+currently has no recipients. Delivery failures are counted with the bounded
+outcome `disconnected` or `timeout`, and an `announcement.events.dropped` count
+is emitted only when an event had been dequeued and its delivery was abandoned.
+Restarts are counted with `announcement.worker.restarts`.
+
+Observations never include workspace identifiers, connection identifiers,
+payloads, or exception values; a span always finishes without receiving the
+worker's exception or traceback. An observer that raises is logged at debug
+level and never affects delivery, supervision, or cancellation.
 
 The live pytest-bdd feature verifies the full journey, including
 `workspace.loaded`, `project.loaded`, `session.open`, `message.received`,

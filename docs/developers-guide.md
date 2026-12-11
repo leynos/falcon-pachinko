@@ -69,12 +69,22 @@ expected ones.
 Unexpected failures are logged with `logger.exception` and restart the loop. An
 announcement dequeued at the moment of an unexpected failure is dropped, not
 replayed: the reference application treats delivery as best effort and does not
-buffer for retry. Observation is optional and never authoritative: spans cover
-`announcement.consume` and `announcement.deliver`, delivery failures are
-counted by the bounded outcomes `disconnected` and `timeout`, and dropped
-events and restarts have their own counters. Observer calls are isolated so a
-telemetry fault is logged at DEBUG and cannot change delivery, supervision, or
-cancellation.
+buffer for retry. Observation is optional and never authoritative:
+`announcement.consume` spans the wait for the next feed event, including idle
+time, because queue age before dequeue is not visible at this boundary;
+`announcement.deliver` is emitted for every announcement, including one whose
+room has no recipients. Delivery failures are counted by the bounded outcomes
+`disconnected` and `timeout`, a dropped event is counted only after a
+successful dequeue whose delivery was abandoned, and restarts have their own
+counter. Observer calls are isolated so a telemetry fault is logged at DEBUG
+and cannot change delivery, supervision, or cancellation. Spans finish without
+the worker's exception or traceback, and no observation carries a workspace or
+connection identifier, payload, or exception value.
+
+`_classify_failures` walks nested `BaseExceptionGroup` leaves, so a recipient
+that reports its own group of disconnects or timeouts remains an expected
+delivery failure, while an unexpected leaf in the same group is supervised.
+Non-`Exception` leaves such as cancellation are re-raised.
 
 ## WebSocket session lifecycle
 
