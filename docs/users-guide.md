@@ -1016,18 +1016,29 @@ adapt this policy to their own requirements.
 The worker takes its policy as keyword-only options, passed through
 `WorkerController.start()`:
 
-| Option          | Default         | Meaning                                                     |
-| --------------- | --------------- | ----------------------------------------------------------- |
-| `send_timeout`  | `5.0` seconds   | Upper bound on every recipient send.                        |
-| `restart_delay` | `1.0` seconds   | Pause before restarting after an unexpected failure.        |
-| `sleep`         | `asyncio.sleep` | Awaitable used for the restart delay; injectable for tests. |
+| Option          | Default                      | Meaning                                                          |
+| --------------- | ---------------------------- | ---------------------------------------------------------------- |
+| `send_timeout`  | `5.0` seconds                | Upper bound on every recipient send.                             |
+| `restart_delay` | `1.0` seconds                | Pause before restarting after an unexpected failure.             |
+| `sleep`         | `asyncio.sleep`              | Awaitable used for the restart delay; injectable for tests.      |
+| `observer`      | `NullAnnouncementObserver()` | Optional telemetry sink; the default discards every observation. |
 
-`send_timeout` must be positive; `NaN` and zero are rejected because they would
-make every send time out without ever being reported. `restart_delay` must not
-be negative; zero restarts immediately. An invalid value raises `ValueError`
-from `WorkerController.start()` before the worker task is created, so a
-misconfigured policy fails startup instead of silently disabling delivery or
-supervision.
+`send_timeout` must be positive and finite; `NaN`, zero, and infinities are
+rejected because they would disable the per-send deadline. `restart_delay` must
+be finite and non-negative; zero restarts immediately. An invalid value raises
+`ValueError` from `WorkerController.start()` before the worker task is created,
+so a misconfigured policy fails startup instead of silently disabling delivery
+or supervision.
+
+Observation is optional and backend-agnostic. Pass an object implementing
+`AnnouncementObserver` to receive one `announcement.consume` span and one
+`announcement.deliver` span per announcement, delivery-failure counts labelled
+with the bounded outcome `disconnected` or `timeout`, one
+`announcement.events.dropped` count per abandoned event, and one
+`announcement.worker.restarts` count per restart. Observations never include
+workspace identifiers, connection identifiers, payloads, or exception values.
+An observer that raises is logged at debug level and never affects delivery,
+supervision, or cancellation.
 
 The live pytest-bdd feature verifies the full journey, including
 `workspace.loaded`, `project.loaded`, `session.open`, `message.received`,

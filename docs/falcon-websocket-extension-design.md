@@ -899,23 +899,24 @@ that the extension point is concrete rather than aspirational. Its
    membership captured at broadcast time. Nothing is buffered, replayed, or
    retried, so the worker adds no durability guarantee to the feed's own.
 
-2. **Per-recipient isolation.** `WebSocketConnectionManager.broadcast_to_room`
-   snapshots the room and applies the send timeout to each send, collecting
-   every failure before raising. A single disconnected or unresponsive
-   recipient therefore cannot prevent the remaining recipients from receiving
-   the frame.
+2. **Per-recipient isolation.** The worker resolves the room once and sends to
+   every recipient concurrently, applying `asyncio.wait_for` with the
+   configured deadline to each send and collecting every failure before
+   classifying it. A single disconnected or unresponsive recipient therefore
+   cannot prevent the remaining recipients from receiving the frame.
 
 3. **Expected failures are absorbed.** `falcon.WebSocketDisconnected` and send
    timeouts describe ordinary recipient churn, not a worker defect. Both are
-   caught with `except*` clauses — needed because a lone recipient failure is
-   re-raised directly while two or more arrive in an `ExceptionGroup` — and
-   logged at DEBUG with the affected count. The consuming loop continues.
+   counted and logged at DEBUG with the affected count, and the consuming loop
+   continues. A mixed result still re-raises any unexpected failure after the
+   expected ones have been counted.
 
 4. **Backend failures are not recipient failures.** Room membership is resolved
-   through `connections()` before broadcasting. A backend error while listing
-   recipients is a defect in the worker's dependencies and propagates to the
-   supervising loop instead of being mistaken for a recipient that stopped
-   accepting frames.
+   through `connections()` and the same snapshot feeds every send, so there is
+   no second backend snapshot taken inside a recipient-failure handler. A
+   backend error while listing recipients is a defect in the worker's
+   dependencies and propagates to the supervising loop instead of being
+   mistaken for a recipient that stopped accepting frames.
 
 5. **Unexpected failures restart the loop.** Any other exception is logged with
    `logger.exception`, preserving the traceback, and the consuming loop
@@ -935,21 +936,29 @@ that the extension point is concrete rather than aspirational. Its
    `Exception` triggers a restart.
 
 8. **Policy is validated at startup.** `announcement_worker` is a synchronous
-   factory that validates `send_timeout` (positive, not `NaN`) and
-   `restart_delay` (non-negative) before returning the coroutine, so
+   factory that validates `send_timeout` (positive and finite) and
+   `restart_delay` (finite and non-negative) before returning the coroutine, so
    `WorkerController.start()` raises `ValueError` during application startup
    rather than failing on the first announcement. `send_timeout` defaults to
    5.0 seconds and `restart_delay` to 1.0 second; tests inject `sleep` to
    record the delay without waiting.
 
-Observation for this policy is deliberately log-only. The library remains
-telemetry-agnostic — it has no metrics or tracing dependency, and adding one
-would impose a backend on every application — so the reference application
-distinguishes disconnects from timeouts through separate DEBUG messages, counts
-affected recipients, and reports unexpected failures at ERROR with a traceback.
-Applications that need counters or spans can wrap the worker at the
-`WorkerController.start()` boundary or supply their own logger and metrics
-client without changing the library.
+9. **Observation is optional and bounded.** The library remains
+   telemetry-agnostic: it has no metrics or tracing dependency, and adding one
+   would impose a backend on every application. The reference application
+   instead defines an `AnnouncementObserver` protocol in
+   `examples/reference_app/observability.py` and accepts one as an optional
+   worker option. The default `NullAnnouncementObserver` discards every
+   observation. A host adapter can emit one `announcement.consume` span and one
+   `announcement.deliver` span per announcement, counter increments for
+   delivery failures labelled with the bounded outcomes `disconnected` and
+   `timeout`, `announcement.events.dropped` for abandoned events, and
+   `announcement.worker.restarts` for loop restarts. No observation carries a
+   workspace or connection identifier, payload, or exception value. Observer
+   calls are isolated: a telemetry failure is logged at DEBUG and cannot change
+   delivery, supervision, or cancellation. The worker keeps its separate DEBUG
+   messages for disconnects and timeouts and its ERROR record with a traceback
+   for unexpected failures.
 
 ### 3.9. API Overview
 

@@ -40,27 +40,41 @@ on lifespan shutdown.
 The worker's policy is explicit and keyword-only, forwarded by
 `WorkerController.start()`:
 
-- `send_timeout: float = 5.0` bounds each recipient send.
-  `broadcast_to_room` applies it per send, so one unresponsive recipient cannot
-  stall delivery to the rest.
+- `send_timeout: float = 5.0` bounds each recipient send through
+  `asyncio.wait_for`, so one unresponsive recipient cannot stall delivery to
+  the rest.
 - `restart_delay: float = 1.0` is the pause between an unexpected failure and
   the restarted loop. It is a fixed delay, not a backoff.
 - `sleep: Callable[[float], Awaitable[None]] = asyncio.sleep` supplies that
   delay; tests replace it to avoid wall-clock waits.
+- `observer: AnnouncementObserver = NullAnnouncementObserver()` receives spans
+  and bounded counters. `examples/reference_app/observability.py` defines the
+  protocol, the no-op default, and the fixed span and outcome names.
 
 `announcement_worker` is a synchronous factory: it validates the policy and
 only then returns the consuming coroutine. `WorkerController.start()` therefore
-raises `ValueError` for a non-positive or `NaN` `send_timeout`, or a negative
-`restart_delay`, before any task exists.
+raises `ValueError` for a non-positive or non-finite `send_timeout`, or a
+negative or non-finite `restart_delay`, before any task exists.
 
 Expected recipient failures — `falcon.WebSocketDisconnected` and send timeouts
-— are absorbed by `_deliver_announcement` and logged at DEBUG with a count.
-Room membership is resolved with `connections()` before broadcasting, so a
-backend failure while listing recipients propagates to the supervising loop
-instead of being counted as a recipient failure. Unexpected failures are logged
-with `logger.exception` and restart the loop. An announcement dequeued at the
-moment of an unexpected failure is dropped, not replayed: the reference
-application treats delivery as best effort and does not buffer for retry.
+— are absorbed by `_send_announcement` and logged at DEBUG with a count.
+`_deliver_announcement` resolves room membership once through `connections()`
+and sends to that single snapshot, so there is no second backend snapshot that
+could fail inside the recipient-failure handler: a backend failure while
+listing recipients propagates to the supervising loop instead of being counted
+as a recipient failure. Every send is attempted before failures are classified,
+and a mixed result still re-raises unexpected failures after counting the
+expected ones.
+
+Unexpected failures are logged with `logger.exception` and restart the loop. An
+announcement dequeued at the moment of an unexpected failure is dropped, not
+replayed: the reference application treats delivery as best effort and does not
+buffer for retry. Observation is optional and never authoritative: spans cover
+`announcement.consume` and `announcement.deliver`, delivery failures are
+counted by the bounded outcomes `disconnected` and `timeout`, and dropped
+events and restarts have their own counters. Observer calls are isolated so a
+telemetry fault is logged at DEBUG and cannot change delivery, supervision, or
+cancellation.
 
 ## WebSocket session lifecycle
 
