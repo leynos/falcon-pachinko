@@ -120,12 +120,40 @@ def test_every_build_command_is_verified() -> None:
     assert "--no-build-isolation" not in command, "the release build must stay isolated"
 
 
-def test_the_build_command_honours_the_uv_override() -> None:
-    """An explicitly selected uv executable is the one the build runs."""
-    command = build_command(
+def test_run_build_uses_the_verified_command(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The production adapter runs the verified command with the given cwd and env."""
+    captured: dict[str, object] = {}
+
+    def fake_run(
+        command: list[str], **kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        """Capture the command and settings the adapter supplies."""
+        captured["command"] = command
+        captured.update(kwargs)
+        return subprocess.CompletedProcess(args=command, returncode=0)
+
+    monkeypatch.setattr(release_wheel.subprocess, "run", fake_run)
+    environment = {"SOURCE_DATE_EPOCH": "7", "UV": "/opt/uv"}
+    run_build(
+        "--sdist",
+        constraints="build-constraints.txt",
+        environment=environment,
+        workspace=tmp_path,
+    )
+
+    command = typ.cast("list[str]", captured["command"])
+    expected = build_command(
         "--sdist", constraints="build-constraints.txt", uv="/opt/uv"
     )
+    missing = [option for option in REQUIRED_OPTIONS if option not in command]
+    assert command == expected, "the adapter must run the verified command"
     assert command[0] == "/opt/uv", "the environment's UV override must be honoured"
+    assert not missing, f"the build command lacks {missing}"
+    assert "--no-build-isolation" not in command, "the release build must stay isolated"
+    assert captured["cwd"] == tmp_path, "the injected workspace must be the cwd"
+    assert captured["env"] == environment, "the supplied environment must be used"
 
 
 def test_the_build_environment_sets_the_commit_time() -> None:

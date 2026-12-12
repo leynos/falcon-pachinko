@@ -392,15 +392,17 @@ workflow guide documents what it proves. The release helpers' public surface is
 `scripts/verify_build_distributions.py`; the release workflow guide describes
 the recipe and the handoff checks those functions implement.
 
-`scripts/release_assets.py` exposes `staged_needing_provenance(state, staged)`
-and `require_staged_provenance(state, staged, provenance)`. Each raises
-`ReleaseAssetError` when a staged file that differs from this run's build lacks
-a matching verified provenance record; `*.sigstore.json` bundles are excluded.
-`python3 -m scripts.release_assets_cli` provides the `needs-provenance` and
-`require-provenance` subcommands. Both take `--publish` and `--output`;
-`require-provenance` also takes `--provenance`. The `publish-release` job runs
-them before `gh release upload`; see the release workflow guide's
-[release jobs](release-workflow.md#release-jobs).
+`staged_needing_provenance(state, staged)` returns the sorted filenames of
+staged distributions whose bytes differ from this run's build. It excludes
+`*.sigstore.json` bundles and does not validate records; errors from listing or
+hashing propagate to the caller.
+`require_staged_provenance(state, staged, provenance)` calls it and raises
+`ReleaseAssetError` when a listed file lacks a matching verified record in
+`provenance`. `python3 -m scripts.release_assets_cli` provides the
+`needs-provenance` and `require-provenance` subcommands. Both take `--publish`
+and `--output`; `require-provenance` also takes `--provenance`. The
+`publish-release` job runs them before `gh release upload`; see the release
+workflow guide's [release jobs](release-workflow.md#release-jobs).
 
 Tool environments are separate as well. `uv tool run` and `uv run --no-project`
 do not use the project lock. A future `uvx cibuildwheel` invocation would have
