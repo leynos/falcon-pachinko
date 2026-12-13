@@ -27,12 +27,14 @@ from tests._reference_worker_support import (
     SEND_TIMEOUT,
     WORKER_LOGGER,
     AbortingObserver,
+    BarrierRecordingWebSocket,
     ClockAdvancingBlockingWebSocket,
     ClockAdvancingSignallingWebSocket,
     FailingClock,
     FailingFeed,
     FailingObserver,
     ObserverAbort,
+    PublishFailingClock,
     RecordingObserver,
     RecordingSleep,
     ScriptedClock,
@@ -415,6 +417,95 @@ async def test_queue_duration_includes_timed_out_delivery_time(
     )
     assert observer.restarts == 0, "a send timeout must not restart the worker"
     assert error_records(caplog) == [], "a send timeout must not be logged as an error"
+
+
+@pytest.mark.asyncio
+async def test_queue_duration_includes_time_blocked_in_send(
+    controller: WorkerController,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A clock advance while a send is blocked must reach the duration."""
+    clock = ScriptedClock(100.0)
+    feed = AnnouncementFeed(clock=clock)
+    conn_mgr = WebSocketConnectionManager()
+    observer = RecordingObserver()
+    blocked = BarrierRecordingWebSocket()
+    zephyr_received = asyncio.Event()
+    zephyr_healthy = SignallingWebSocket(expected=1, received=zephyr_received)
+    await register(conn_mgr, "atlas-blocked", blocked, "atlas")
+    await register(conn_mgr, "zephyr-healthy", zephyr_healthy, "zephyr")
+    await feed.publish("atlas", {"seq": 1})
+    await feed.publish("zephyr", {"seq": 2})
+    clock.now = 110.0
+
+    caplog.set_level(logging.DEBUG, logger=WORKER_LOGGER)
+    await controller.start(
+        announcement_worker,
+        conn_mgr=conn_mgr,
+        announcement_feed=feed,
+        observer=observer,
+        clock=clock,
+    )
+    await wait_for_event(blocked.blocked, "the blocked atlas send")
+    # The atlas send is still waiting, so the worker has not dequeued zephyr
+    # yet. Advance the clock while atlas is blocked, then release it.
+    clock.now += 7.0
+    blocked.released.set()
+    await wait_for_event(zephyr_received, "the zephyr announcement")
+    await controller.stop()
+
+    # Both events were enqueued at 100.0 and the worker clock is now 117.0, but
+    # the atlas completion happened while it was still blocked at 117.0: a
+    # dequeue-time-only implementation would report 10.0.
+    assert observer.latencies == [17.0, 17.0], (
+        "the blocked send must report the clock advance made while it waited"
+    )
+    assert error_records(caplog) == [], "a released send must not be an error"
+
+
+@pytest.mark.asyncio
+async def test_publication_clock_failure_still_delivers(
+    controller: WorkerController,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A clock failure while publishing must not block or drop delivery."""
+    clock = PublishFailingClock()
+    feed = AnnouncementFeed(clock=clock)
+    conn_mgr = WebSocketConnectionManager()
+    observer = RecordingObserver()
+    atlas_received = asyncio.Event()
+    atlas_healthy = SignallingWebSocket(expected=2, received=atlas_received)
+    await register(conn_mgr, "atlas-healthy", atlas_healthy, "atlas")
+
+    caplog.set_level(logging.DEBUG)
+    await controller.start(
+        announcement_worker,
+        conn_mgr=conn_mgr,
+        announcement_feed=feed,
+        observer=observer,
+        clock=clock,
+    )
+    clock.now = 42.0
+    await feed.publish("atlas", {"seq": 1})
+    await feed.publish("atlas", {"seq": 2})
+
+    await wait_for_event(atlas_received, "delivery despite the publish clock")
+    await controller.stop()
+
+    assert atlas_healthy.messages == [{"seq": 1}, {"seq": 2}], (
+        "announcements published without a timestamp must still be delivered"
+    )
+    assert observer.dropped == 0, "a delivered announcement must not be dropped"
+    assert not observer.latencies, (
+        "an announcement with no enqueue time must not fabricate a duration"
+    )
+    assert error_records(caplog) == [], "a publish clock fault must not be an error"
+    assert any(
+        record.levelno == logging.DEBUG
+        and record.name == "examples.reference_app.services"
+        and "Announcement feed clock failed" in record.getMessage()
+        for record in caplog.records
+    ), "the publish clock fault must be logged by the feed at debug level"
 
 
 @pytest.mark.asyncio

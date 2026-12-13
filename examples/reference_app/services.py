@@ -13,11 +13,14 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses as dc
+import logging
 import time
 import typing as typ
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "Announcement",
@@ -233,11 +236,16 @@ class AuditTrail:
 
 @dc.dataclass(frozen=True, slots=True)
 class Announcement:
-    """One queued announcement and the monotonic time it was published."""
+    """One queued announcement and its publish time, when the clock worked.
+
+    ``enqueued_at`` is ``None`` when the injected clock failed at publication.
+    Such an announcement is still delivered; it simply has no observable
+    queue-to-delivery duration.
+    """
 
     workspace_id: str
     payload: dict[str, object]
-    enqueued_at: float
+    enqueued_at: float | None
 
 
 class AnnouncementFeed:
@@ -256,13 +264,23 @@ class AnnouncementFeed:
         """The monotonic clock used to timestamp published announcements."""
         return self._clock
 
+    def _enqueued_at(self) -> float | None:
+        """Timestamp a publication, treating a clock fault as no timestamp."""
+        try:
+            return self._clock()
+        except Exception:
+            # Publication must not fail because telemetry lost its clock; the
+            # announcement is delivered without a queue-to-delivery duration.
+            logger.debug("Announcement feed clock failed", exc_info=True)
+            return None
+
     async def publish(self, workspace_id: str, payload: dict[str, object]) -> None:
         """Publish ``payload`` for ``workspace_id`` subscribers."""
         await self._queue.put(
             Announcement(
                 workspace_id=workspace_id,
                 payload=payload,
-                enqueued_at=self._clock(),
+                enqueued_at=self._enqueued_at(),
             )
         )
 

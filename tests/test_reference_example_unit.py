@@ -242,7 +242,12 @@ async def test_announcement_feed_preserves_order() -> None:
     assert (second.workspace_id, second.payload) == ("atlas", {"type": "b"}), (
         "the second published event must follow the first"
     )
-    assert first.enqueued_at <= second.enqueued_at, (
+    first_at = first.enqueued_at
+    second_at = second.enqueued_at
+    assert first_at is not None and second_at is not None, (
+        "publish must record an enqueue timestamp when its clock works"
+    )
+    assert first_at <= second_at, (
         "publish must record monotonic enqueue timestamps in order"
     )
 

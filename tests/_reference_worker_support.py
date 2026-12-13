@@ -79,6 +79,23 @@ class ClockAdvancingBlockingWebSocket(RecordingWebSocket):
         await asyncio.Event().wait()
 
 
+class BarrierRecordingWebSocket(RecordingWebSocket):
+    """Recipient that signals when blocked and waits for a test release."""
+
+    def __init__(self) -> None:
+        """Create the blocked and released barrier events."""
+        super().__init__()
+        self.blocked = asyncio.Event()
+        self.released = asyncio.Event()
+
+    @typ.override
+    async def send_media(self, data: object) -> None:
+        """Signal the blocked send, then wait for the test to release it."""
+        self.blocked.set()
+        await self.released.wait()
+        await super().send_media(data)
+
+
 class FailingClock:
     """Clock whose post-delivery reads raise."""
 
@@ -126,6 +143,22 @@ class AbortingObserver:
     def record_queue_to_delivery(seconds: float) -> None:
         """Discard an enqueue-to-delivery duration."""
         del seconds
+
+
+class PublishFailingClock:
+    """Clock that fails on publish reads but serves the post-delivery read."""
+
+    def __init__(self) -> None:
+        """Initialise the clock with publication failures enabled."""
+        self.now = 0.0
+        self.publish_fails = True
+
+    def __call__(self) -> float:
+        """Fail while publishing, then return the scripted time."""
+        if self.publish_fails:
+            msg = "publish clock failed"
+            raise RuntimeError(msg)
+        return self.now
 
 
 class FailingFeed:

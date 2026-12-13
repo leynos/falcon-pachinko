@@ -25,10 +25,10 @@ __all__ = [
     "NullAnnouncementObserver",
 ]
 
-#: Span operation covering one dequeued announcement and its delivery.
+#: Span covering the wait for the next feed event; idle time is included.
 CONSUME_SPAN = "announcement.consume"
 
-#: Span operation covering the per-recipient sends for one announcement.
+#: Span covering the room snapshot and the per-recipient sends of one event.
 DELIVER_SPAN = "announcement.deliver"
 
 #: Counter for expected recipient failures, labelled by ``outcome``.

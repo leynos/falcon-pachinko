@@ -318,19 +318,21 @@ class _ConsumeState:
 
 def _queue_duration(
     clock: cabc.Callable[[], float],
-    enqueued_at: float,
+    enqueued_at: float | None,
 ) -> float | None:
     """Measure the enqueue-to-delivery duration, isolating clock faults.
 
-    A failing clock is telemetry-only: it is logged at DEBUG and yields no
-    duration, so delivery, supervision, and dropped-event counting continue
-    unchanged.
+    A failing clock, or an announcement published while the feed clock failed,
+    is telemetry-only: it is logged at DEBUG and yields no duration, so
+    delivery, supervision, and dropped-event counting continue unchanged.
 
     Returns
     -------
     float | None
-        The elapsed duration, or ``None`` when the clock failed.
+        The elapsed duration, or ``None`` when no reliable duration exists.
     """
+    if enqueued_at is None:
+        return None
     try:
         return clock() - enqueued_at
     except Exception:
