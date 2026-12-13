@@ -122,8 +122,11 @@ async def test_handle_note_publishes_an_announcement_and_echoes_the_text() -> No
 
     expected_reply = {"type": "session.note", "payload": "all clear"}
     assert ws.messages == [expected_reply], f"note not echoed: {ws.messages}"
-    workspace_id, event = await feed.next_event()
-    assert workspace_id == _WORKSPACE, "the announcement must target the workspace"
+    announcement = await feed.next_event()
+    assert announcement.workspace_id == _WORKSPACE, (
+        "the announcement must target the workspace"
+    )
+    event = announcement.payload
     assert event == {
         "type": "announcement",
         "payload": {"kind": "note", "text": "all clear"},

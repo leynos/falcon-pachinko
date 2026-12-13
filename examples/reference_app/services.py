@@ -1,15 +1,29 @@
-"""Support services used by the reference application example."""
+"""Support services used by the reference application example.
+
+The module exports the workspace and project models, the in-memory
+``WorkspaceRepository`` and ``AuditTrail``, the header-based
+``TokenAuthenticator`` and its ``AuthenticationError``, and the announcement
+pipeline. ``Announcement`` is one queued event and ``AnnouncementFeed`` is the
+queue the announcement worker consumes. The feed timestamps every publish with
+an injectable monotonic clock so queue-to-delivery durations share one time
+base.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses as dc
+import logging
+import time
 import typing as typ
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+logger = logging.getLogger(__name__)
+
 __all__ = [
+    "Announcement",
     "AnnouncementFeed",
     "AuditTrail",
     "AuthenticationError",
@@ -220,18 +234,57 @@ class AuditTrail:
                     metadata["connection"] = connection_id
 
 
+@dc.dataclass(frozen=True, slots=True)
+class Announcement:
+    """One queued announcement and its publish time, when the clock worked.
+
+    ``enqueued_at`` is ``None`` when the injected clock failed at publication.
+    Such an announcement is still delivered; it simply has no observable
+    queue-to-delivery duration.
+    """
+
+    workspace_id: str
+    payload: dict[str, object]
+    enqueued_at: float | None
+
+
 class AnnouncementFeed:
     """Async queue used by workers to broadcast state changes."""
 
-    def __init__(self) -> None:
-        """Create the unbounded queue that carries workspace announcements."""
-        self._queue: asyncio.Queue[tuple[str, dict[str, object]]] = asyncio.Queue()
+    def __init__(
+        self,
+        clock: cabc.Callable[[], float] = time.monotonic,
+    ) -> None:
+        """Create the unbounded queue with its announcement timestamp clock."""
+        self._queue: asyncio.Queue[Announcement] = asyncio.Queue()
+        self._clock = clock
+
+    @property
+    def clock(self) -> cabc.Callable[[], float]:
+        """The monotonic clock used to timestamp published announcements."""
+        return self._clock
+
+    def _enqueued_at(self) -> float | None:
+        """Timestamp a publication, treating a clock fault as no timestamp."""
+        try:
+            return self._clock()
+        except Exception:
+            # Publication must not fail because telemetry lost its clock; the
+            # announcement is delivered without a queue-to-delivery duration.
+            logger.debug("Announcement feed clock failed", exc_info=True)
+            return None
 
     async def publish(self, workspace_id: str, payload: dict[str, object]) -> None:
         """Publish ``payload`` for ``workspace_id`` subscribers."""
-        await self._queue.put((workspace_id, payload))
+        await self._queue.put(
+            Announcement(
+                workspace_id=workspace_id,
+                payload=payload,
+                enqueued_at=self._enqueued_at(),
+            )
+        )
 
-    async def next_event(self) -> tuple[str, dict[str, object]]:
+    async def next_event(self) -> Announcement:
         """Wait for the next announcement event."""
         return await self._queue.get()
 
