@@ -70,7 +70,8 @@ as a recipient failure. Every send is attempted before failures are classified,
 and a mixed result still re-raises unexpected failures after counting the
 expected ones.
 
-Unexpected failures are logged with `logger.exception` and restart the loop. An
+Unexpected failures are logged with `logger.error(..., exc_info=...)` from the
+recovery helper, preserving the traceback, and restart the loop. An
 announcement dequeued at the moment of an unexpected failure is dropped, not
 replayed: the reference application treats delivery as best effort and does not
 buffer for retry. Observation is optional and never authoritative:
@@ -86,12 +87,14 @@ counted only after a successful dequeue whose delivery was abandoned, and
 restarts have their own counter. Observer methods that raise `Exception` are
 isolated: a telemetry fault is logged at DEBUG and cannot change delivery or
 supervision. The clock used for queue-to-delivery durations is a separate
-fallible dependency: a clock exception is also logged at DEBUG, yields no
-duration, and is never counted as a delivery failure or a dropped event.
-`BaseException` subclasses, including cancellation, propagate and are never
-swallowed. Spans finish without the worker's exception or traceback, and no
-observation carries a workspace or connection identifier, payload, or exception
-value.
+fallible dependency, both at publication and after delivery: a clock exception
+is logged at DEBUG, yields no duration, and is never counted as a delivery
+failure or a dropped event. A publication whose clock fails still enqueues the
+announcement, recording no enqueue time, so delivery continues without a
+duration. `BaseException` subclasses, including cancellation, propagate and are
+never swallowed. Spans finish without the worker's exception or traceback, and
+no observation carries a workspace or connection identifier, payload, or
+exception value.
 
 Dequeue, delivery, and supervision share one coroutine. A restart therefore
 reuses the injected feed, connection manager, clock, and policy without any

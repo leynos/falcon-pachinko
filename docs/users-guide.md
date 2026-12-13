@@ -996,15 +996,14 @@ removes the connection and records `session.closed`. The app exposes its
 container as `app.reference_services` for access to the audit trail,
 repository, and connection manager.
 
-Announcement delivery is best effort, and each broadcast uses the room
-membership captured at broadcast time. A recipient that has already
-disconnected makes `broadcast_to_room` re-raise
-`falcon.WebSocketDisconnected` — directly for a single recipient, or grouped
-when several fail. Each send is also bounded by a timeout, so a recipient that
-stops accepting frames cannot stall the shared consumer. The worker logs these
-expected delivery failures at debug level and keeps consuming, so the remaining
-recipients still receive the announcement and later announcements still reach
-their workspaces.
+Announcement delivery is best effort, and each announcement resolves the room
+membership once, then sends to that snapshot. A recipient that has already
+disconnected raises `falcon.WebSocketDisconnected`, and each send is bounded by
+a timeout, so a recipient that stops accepting frames cannot stall the shared
+consumer. A recipient whose send raises a group of those expected failures is
+counted once. The worker logs these expected delivery failures at debug level
+and keeps consuming, so the remaining recipients still receive the announcement
+and later announcements still reach their workspaces.
 
 Other failures are treated as unexpected. The worker logs them with a traceback
 and restarts its consuming loop after a fixed delay. An event that was dequeued
@@ -1049,9 +1048,10 @@ Observations never include workspace identifiers, connection identifiers,
 payloads, or exception values; a span always finishes without receiving the
 worker's exception or traceback. An observer method that raises `Exception` is
 logged at debug level and never affects delivery or supervision. A clock
-failure is also logged at debug level, yields no duration, and is never counted
-as a delivery failure or a dropped event. `BaseException` subclasses, including
-cancellation, propagate and are never swallowed.
+failure, whether while publishing or after delivery, is also logged at debug
+level, yields no duration, and is never counted as a delivery failure or a
+dropped event; the announcement is still queued and delivered. `BaseException`
+subclasses, including cancellation, propagate and are never swallowed.
 
 The live pytest-bdd feature verifies the full journey, including
 `workspace.loaded`, `project.loaded`, `session.open`, `message.received`,

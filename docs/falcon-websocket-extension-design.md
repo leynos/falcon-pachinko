@@ -923,10 +923,10 @@ that the extension point is concrete rather than aspirational. Its
    mistaken for a recipient that stopped accepting frames.
 
 5. **Unexpected failures restart the loop.** Any other exception is logged with
-   `logger.exception`, preserving the traceback, and the consuming loop
-   restarts after a fixed `restart_delay` (one second by default). The delay is
-   not a backoff: the reference application favours prompt recovery and leaves
-   adaptive retry to applications that need it.
+   `logger.error(..., exc_info=...)`, preserving the traceback, and the
+   consuming loop restarts after a fixed `restart_delay` (one second by
+   default). The delay is not a backoff: the reference application favours
+   prompt recovery and leaves adaptive retry to applications that need it.
 
 6. **The in-flight event is dropped.** When an unexpected failure occurs, the
    event already dequeued is abandoned rather than replayed. Replaying would
@@ -969,12 +969,13 @@ that the extension point is concrete rather than aspirational. Its
    a workspace or connection identifier, payload, or exception value, and span
    exits never receive the worker's exception or traceback. Observer methods
    that raise `Exception` are isolated: a telemetry failure is logged at DEBUG
-   and cannot change delivery or supervision. A clock exception is logged at
-   DEBUG, yields no duration, and is never counted as a delivery failure or a
-   dropped event. `BaseException` subclasses, including cancellation, propagate
-   and are never swallowed. The worker keeps its separate DEBUG messages for
-   disconnects and timeouts and its ERROR record with a traceback for
-   unexpected failures.
+   and cannot change delivery or supervision. A clock exception, whether at
+   publication or after delivery, is logged at DEBUG, yields no duration, and
+   is never counted as a delivery failure or a dropped event; the announcement
+   is still queued and delivered. `BaseException` subclasses, including
+   cancellation, propagate and are never swallowed. The worker keeps its
+   separate DEBUG messages for disconnects and timeouts and its ERROR record
+   with a traceback for unexpected failures.
 
 ### 3.9. API Overview
 
