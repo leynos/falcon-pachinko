@@ -343,9 +343,9 @@ def _queue_duration(
 def _observe_queue_duration(
     observer: AnnouncementObserver,
     clock: cabc.Callable[[], float],
-    enqueued_at: float,
+    enqueued_at: float | None,
 ) -> None:
-    """Report one enqueue-to-delivery duration when the clock is available."""
+    """Report one queue duration when a reliable timestamp exists."""
     duration = _queue_duration(clock, enqueued_at)
     if duration is not None:
         _observe(observer.record_queue_to_delivery, duration)
