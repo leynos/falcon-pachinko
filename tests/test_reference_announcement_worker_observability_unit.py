@@ -17,7 +17,7 @@ from examples.reference_app.observability import (
     OUTCOME_DISCONNECTED,
     OUTCOME_TIMEOUT,
 )
-from examples.reference_app.services import Announcement, AnnouncementFeed
+from examples.reference_app.services import AnnouncementFeed
 from examples.reference_app.workers import announcement_worker
 from falcon_pachinko.websocket import WebSocketConnectionManager
 from falcon_pachinko.workers import WorkerController
@@ -26,7 +26,13 @@ from tests._reference_worker_support import (
     RESTART_DELAY,
     SEND_TIMEOUT,
     WORKER_LOGGER,
+    AbortingObserver,
+    ClockAdvancingBlockingWebSocket,
+    ClockAdvancingSignallingWebSocket,
+    FailingClock,
+    FailingFeed,
     FailingObserver,
+    ObserverAbort,
     RecordingObserver,
     RecordingSleep,
     ScriptedClock,
@@ -47,59 +53,6 @@ from tests._stubs import (
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-
-
-class _ObserverAbort(BaseException):
-    """BaseException raised by the aborting observer."""
-
-
-class _AbortingObserver:
-    """Observer whose restart hook raises a BaseException."""
-
-    @staticmethod
-    def span(operation: str) -> contextlib.AbstractContextManager[None]:
-        """Return a no-op span."""
-        del operation
-        return contextlib.nullcontext()
-
-    @staticmethod
-    def record_delivery_failure(outcome: str, count: int) -> None:
-        """Discard a delivery-failure count."""
-        del outcome, count
-
-    @staticmethod
-    def record_dropped_event() -> None:
-        """Discard a dropped-event count."""
-
-    @staticmethod
-    def record_restart() -> None:
-        """Raise a BaseException to prove that it propagates."""
-        raise _ObserverAbort
-
-    @staticmethod
-    def record_queue_to_delivery(seconds: float) -> None:
-        """Discard an enqueue-to-delivery duration."""
-        del seconds
-
-
-class _FailingFeed:
-    """Feed double whose first read fails and whose later read blocks."""
-
-    def __init__(self) -> None:
-        """Initialise the call count and the blocking-read signal."""
-        self.calls = 0
-        self.waiting = asyncio.Event()
-
-    async def next_event(self) -> Announcement:
-        """Fail once, then block until the worker is cancelled."""
-        self.calls += 1
-        if self.calls == 1:
-            msg = "feed unavailable"
-            raise RuntimeError(msg)
-        self.waiting.set()
-        await asyncio.Event().wait()
-        msg = "the failing feed blocks after its first failure"
-        raise AssertionError(msg)  # pragma: no cover - unreachable by design
 
 
 @pytest_asyncio.fixture
@@ -262,7 +215,7 @@ async def test_dropped_event_not_counted_when_dequeue_fails(
     """A feed failure before an event is dequeued must not count a drop."""
     conn_mgr = WebSocketConnectionManager()
     observer = RecordingObserver()
-    feed = _FailingFeed()
+    feed = FailingFeed()
     sleep = RecordingSleep()
 
     caplog.set_level(logging.DEBUG, logger=WORKER_LOGGER)
@@ -381,6 +334,143 @@ async def test_snapshot_failure_emits_delivery_span_and_drops_event(
 
 
 @pytest.mark.asyncio
+async def test_queue_duration_includes_delivery_time(
+    controller: WorkerController,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A send that advances the clock must extend the reported duration."""
+    clock = ScriptedClock(100.0)
+    feed = AnnouncementFeed(clock=clock)
+    conn_mgr = WebSocketConnectionManager()
+    observer = RecordingObserver()
+    received = asyncio.Event()
+    recipient = ClockAdvancingSignallingWebSocket(
+        clock, 3.0, expected=1, received=received
+    )
+    zephyr_received = asyncio.Event()
+    zephyr_healthy = SignallingWebSocket(expected=1, received=zephyr_received)
+    await register(conn_mgr, "atlas-healthy", recipient, "atlas")
+    await register(conn_mgr, "zephyr-healthy", zephyr_healthy, "zephyr")
+    await feed.publish("atlas", {"seq": 1})
+    await feed.publish("zephyr", {"seq": 2})
+    clock.now = 110.0
+
+    caplog.set_level(logging.DEBUG, logger=WORKER_LOGGER)
+    await controller.start(
+        announcement_worker,
+        conn_mgr=conn_mgr,
+        announcement_feed=feed,
+        observer=observer,
+        clock=clock,
+    )
+    await wait_for_event(received, "the clock-advancing delivery")
+    await wait_for_event(zephyr_received, "the announcement after the slow send")
+    await controller.stop()
+
+    assert observer.latencies == [13.0, 13.0], (
+        "the duration must include the delivery time, not stop at dequeue"
+    )
+    assert error_records(caplog) == [], (
+        "a successful slow delivery must not be logged as an error"
+    )
+
+
+@pytest.mark.asyncio
+async def test_queue_duration_includes_timed_out_delivery_time(
+    controller: WorkerController,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A timed-out send must still contribute its elapsed clock advance."""
+    clock = ScriptedClock(100.0)
+    feed = AnnouncementFeed(clock=clock)
+    conn_mgr = WebSocketConnectionManager()
+    observer = RecordingObserver()
+    zephyr_received = asyncio.Event()
+    zephyr_healthy = SignallingWebSocket(expected=1, received=zephyr_received)
+    await register(
+        conn_mgr, "atlas-slow", ClockAdvancingBlockingWebSocket(clock, 5.0), "atlas"
+    )
+    await register(conn_mgr, "zephyr-healthy", zephyr_healthy, "zephyr")
+    await feed.publish("atlas", {"seq": 1})
+    await feed.publish("zephyr", {"seq": 2})
+    clock.now = 110.0
+    sleep = RecordingSleep()
+
+    caplog.set_level(logging.DEBUG, logger=WORKER_LOGGER)
+    await controller.start(
+        announcement_worker,
+        conn_mgr=conn_mgr,
+        announcement_feed=feed,
+        send_timeout=SEND_TIMEOUT,
+        restart_delay=RESTART_DELAY,
+        sleep=sleep,
+        observer=observer,
+        clock=clock,
+    )
+    await wait_for_event(zephyr_received, "delivery after the timed-out send")
+    await controller.stop()
+
+    assert observer.latencies == [15.0, 15.0], (
+        "the timed-out delivery must include its clock advance in the duration"
+    )
+    assert observer.restarts == 0, "a send timeout must not restart the worker"
+    assert error_records(caplog) == [], "a send timeout must not be logged as an error"
+
+
+@pytest.mark.asyncio
+async def test_clock_failure_does_not_drop_or_restart(
+    controller: WorkerController,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failing clock must not change delivery, dropping, or supervision."""
+    clock = FailingClock()
+    feed = AnnouncementFeed(clock=clock)
+    conn_mgr = WebSocketConnectionManager()
+    observer = RecordingObserver()
+    atlas_received = asyncio.Event()
+    atlas_healthy = SignallingWebSocket(expected=2, received=atlas_received)
+    zephyr_received = asyncio.Event()
+    zephyr_healthy = SignallingWebSocket(expected=1, received=zephyr_received)
+    await register(conn_mgr, "atlas-healthy", atlas_healthy, "atlas")
+    await register(conn_mgr, "zephyr-healthy", zephyr_healthy, "zephyr")
+    await feed.publish("atlas", {"seq": 1})
+    await feed.publish("atlas", {"seq": 2})
+    await feed.publish("zephyr", {"seq": 3})
+    clock.fail = True
+    sleep = RecordingSleep()
+
+    caplog.set_level(logging.DEBUG, logger=WORKER_LOGGER)
+    await controller.start(
+        announcement_worker,
+        conn_mgr=conn_mgr,
+        announcement_feed=feed,
+        restart_delay=RESTART_DELAY,
+        sleep=sleep,
+        observer=observer,
+        clock=clock,
+    )
+    await wait_for_event(atlas_received, "atlas announcements with a failing clock")
+    await wait_for_event(
+        zephyr_received, "the zephyr announcement after the clock failed"
+    )
+    await controller.stop()
+
+    assert atlas_healthy.messages == [{"seq": 1}, {"seq": 2}], (
+        "delivery must continue when the clock fails"
+    )
+    assert zephyr_healthy.messages == [{"seq": 3}], (
+        "later announcements must still be delivered when the clock fails"
+    )
+    assert observer.dropped == 0, "a delivered announcement must not count as dropped"
+    assert not sleep.delays, "a clock failure must not restart the worker"
+    assert error_records(caplog) == [], "a clock failure must not be an error"
+    assert not observer.latencies, "a failed clock must yield no duration"
+    assert any(
+        "Announcement clock failed" in message for message in debug_messages(caplog)
+    ), "the clock fault must be logged at debug level"
+
+
+@pytest.mark.asyncio
 async def test_grouped_leaves_count_one_recipient_per_outcome(
     controller: WorkerController,
     caplog: pytest.LogCaptureFixture,
@@ -440,11 +530,11 @@ async def test_base_exception_from_observer_propagates(
         feed,
         restart_delay=RESTART_DELAY,
         sleep=sleep,
-        observer=_AbortingObserver(),
+        observer=AbortingObserver(),
     )
     await feed.publish("atlas", {"seq": 1})
 
-    with pytest.raises(_ObserverAbort):
+    with pytest.raises(ObserverAbort):
         await asyncio.wait_for(task, timeout=EVENT_WAIT_TIMEOUT)
     # WorkerController.stop() surfaces only Exception, so the BaseException
     # ends the task without becoming a lifecycle error.

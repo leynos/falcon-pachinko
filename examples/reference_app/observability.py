@@ -60,9 +60,12 @@ class AnnouncementObserver(typ.Protocol):
     recovery events. No observation includes a payload, workspace identifier,
     connection identifier, or exception value.
 
-    The worker treats every observer failure as telemetry-only: an exception
-    raised by any method is logged at DEBUG and never interrupts delivery,
-    supervision, or cancellation.
+    The worker treats every observer failure as telemetry-only: an ``Exception``
+    raised by any method is logged at DEBUG and never interrupts delivery or
+    supervision, while ``BaseException`` subclasses propagate. The clock used
+    for queue-to-delivery durations is a separate fallible dependency: a clock
+    exception is logged at DEBUG and yields no duration, and is never counted
+    as a delivery failure or a dropped event.
     """
 
     # pylint: disable=unnecessary-ellipsis  # protocol methods are declarations

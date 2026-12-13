@@ -3,18 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import typing as typ
 
 from examples.reference_app.resources import _workspace_room
 from examples.reference_app.workers import announcement_worker
+from tests._stubs import RecordingWebSocket, SignallingWebSocket
 
 if typ.TYPE_CHECKING:
-    import contextlib
-
     import pytest
 
-    from examples.reference_app.services import AnnouncementFeed
+    from examples.reference_app.services import Announcement, AnnouncementFeed
     from falcon_pachinko.protocols import WebSocketLike
     from falcon_pachinko.websocket import WebSocketConnectionManager
     from falcon_pachinko.workers import WorkerController
@@ -37,6 +37,115 @@ class ScriptedClock:
     def __call__(self) -> float:
         """Return the scripted time."""
         return self.now
+
+
+class ClockAdvancingSignallingWebSocket(SignallingWebSocket):
+    """Recipient that advances the scripted clock after a successful send."""
+
+    def __init__(
+        self,
+        clock: ScriptedClock,
+        delta: float,
+        *,
+        expected: int,
+        received: asyncio.Event,
+    ) -> None:
+        """Keep the clock delta alongside the signalling configuration."""
+        super().__init__(expected=expected, received=received)
+        self._clock = clock
+        self._delta = delta
+
+    @typ.override
+    async def send_media(self, data: object) -> None:
+        """Record and signal the send, then advance the scripted clock."""
+        await super().send_media(data)
+        self._clock.now += self._delta
+
+
+class ClockAdvancingBlockingWebSocket(RecordingWebSocket):
+    """Recipient that advances the scripted clock, then blocks until cancelled."""
+
+    def __init__(self, clock: ScriptedClock, delta: float) -> None:
+        """Keep the clock delta for the blocked send."""
+        super().__init__()
+        self._clock = clock
+        self._delta = delta
+
+    @typ.override
+    async def send_media(self, data: object) -> None:
+        """Advance the clock, then wait for the send deadline to cancel."""
+        del data
+        self._clock.now += self._delta
+        await asyncio.Event().wait()
+
+
+class FailingClock:
+    """Clock whose post-delivery reads raise."""
+
+    def __init__(self) -> None:
+        """Initialise the clock at zero with failures disabled."""
+        self.now = 0.0
+        self.fail = False
+
+    def __call__(self) -> float:
+        """Return the scripted time, or fail once failures are enabled."""
+        if self.fail:
+            msg = "clock failed"
+            raise RuntimeError(msg)
+        return self.now
+
+
+class ObserverAbort(BaseException):
+    """BaseException raised by the aborting observer."""
+
+
+class AbortingObserver:
+    """Observer whose restart hook raises a BaseException."""
+
+    @staticmethod
+    def span(operation: str) -> contextlib.AbstractContextManager[None]:
+        """Return a no-op span."""
+        del operation
+        return contextlib.nullcontext()
+
+    @staticmethod
+    def record_delivery_failure(outcome: str, count: int) -> None:
+        """Discard a delivery-failure count."""
+        del outcome, count
+
+    @staticmethod
+    def record_dropped_event() -> None:
+        """Discard a dropped-event count."""
+
+    @staticmethod
+    def record_restart() -> None:
+        """Raise a BaseException to prove that it propagates."""
+        raise ObserverAbort
+
+    @staticmethod
+    def record_queue_to_delivery(seconds: float) -> None:
+        """Discard an enqueue-to-delivery duration."""
+        del seconds
+
+
+class FailingFeed:
+    """Feed double whose first read fails and whose later read blocks."""
+
+    def __init__(self) -> None:
+        """Initialise the call count and the blocking-read signal."""
+        self.calls = 0
+        self.waiting = asyncio.Event()
+
+    async def next_event(self) -> Announcement:
+        """Fail once, then block until the worker is cancelled."""
+        self.calls += 1
+        if self.calls == 1:
+            msg = "feed unavailable"
+            raise RuntimeError(msg)
+        self.waiting.set()
+        await asyncio.Event().wait()
+        msg = "the failing feed blocks after its first failure"
+        raise AssertionError(msg)  # pragma: no cover - unreachable by design
 
 
 class RecordingSleep:

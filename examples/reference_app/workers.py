@@ -1,4 +1,20 @@
-"""Background workers used by the reference application."""
+"""Reference announcement consumer for queued workspace events.
+
+``announcement_worker`` consumes ``AnnouncementFeed`` events and delivers each
+one to its workspace's recipients through ``WebSocketConnectionManager``. Every
+send is bounded by ``send_timeout``; disconnects and send timeouts are expected
+recipient churn, while any other failure is logged with a traceback and
+restarts the consuming loop after ``restart_delay``. Cancellation propagates,
+so ``WorkerController.stop()`` shuts the worker down cleanly during the ASGI
+lifespan.
+
+The worker is registered through ``falcon_pachinko.worker`` and
+``WorkerController`` for lifecycle, consumes the reference ``AnnouncementFeed``,
+and optionally reports through ``observability.AnnouncementObserver`` spans,
+counters, and the injected clock. Room membership is resolved once per
+announcement, and an announcement that fails unexpectedly is dropped rather
+than replayed.
+"""
 
 from __future__ import annotations
 
@@ -31,7 +47,7 @@ if typ.TYPE_CHECKING:
     from falcon_pachinko import WebSocketConnectionManager
     from falcon_pachinko.protocols import WebSocketLike
 
-    from .services import AnnouncementFeed
+    from .services import Announcement, AnnouncementFeed
 
 __all__ = ["announcement_worker"]
 
@@ -293,52 +309,115 @@ async def _deliver_announcement(
         await _send_announcement(recipients, payload, policy)
 
 
+@dc.dataclass(slots=True)
+class _ConsumeState:
+    """Track whether the current consuming attempt dequeued an announcement."""
+
+    announcement: Announcement | None = None
+
+
+def _queue_duration(
+    clock: cabc.Callable[[], float],
+    enqueued_at: float,
+) -> float | None:
+    """Measure the enqueue-to-delivery duration, isolating clock faults.
+
+    A failing clock is telemetry-only: it is logged at DEBUG and yields no
+    duration, so delivery, supervision, and dropped-event counting continue
+    unchanged.
+
+    Returns
+    -------
+    float | None
+        The elapsed duration, or ``None`` when the clock failed.
+    """
+    try:
+        return clock() - enqueued_at
+    except Exception:
+        logger.debug("Announcement clock failed", exc_info=True)
+        return None
+
+
+def _observe_queue_duration(
+    observer: AnnouncementObserver,
+    clock: cabc.Callable[[], float],
+    enqueued_at: float,
+) -> None:
+    """Report one enqueue-to-delivery duration when the clock is available."""
+    duration = _queue_duration(clock, enqueued_at)
+    if duration is not None:
+        _observe(observer.record_queue_to_delivery, duration)
+
+
+async def _consume_one(
+    conn_mgr: WebSocketConnectionManager,
+    announcement_feed: AnnouncementFeed,
+    policy: _DeliveryPolicy,
+    state: _ConsumeState,
+) -> None:
+    """Dequeue one announcement, deliver it, and record its queue duration."""
+    # The consume span covers only the wait for the next feed event. Queue age
+    # is measured separately from the feed's enqueue time.
+    with _SafeSpan(policy.observer, CONSUME_SPAN):
+        announcement = await announcement_feed.next_event()
+    state.announcement = announcement
+    try:
+        await _deliver_announcement(
+            conn_mgr,
+            announcement.workspace_id,
+            announcement.payload,
+            policy,
+        )
+    finally:
+        # Enqueue to delivery completion: this includes the queue wait and the
+        # delivery attempt, and excludes time before publish.
+        _observe_queue_duration(
+            policy.observer,
+            policy.clock,
+            announcement.enqueued_at,
+        )
+
+
+async def _recover(
+    policy: _DeliveryPolicy,
+    state: _ConsumeState,
+    failure: Exception,
+) -> None:
+    """Report ``failure``, then wait and count one restart."""
+    # This consumer serves every workspace, so any escaping delivery failure
+    # would permanently stop unrelated users' announcements.
+    logger.error(
+        "Announcement worker failed; restarting in %s seconds",
+        policy.restart_delay,
+        exc_info=failure,
+    )
+    if state.announcement is not None:
+        _observe(policy.observer.record_dropped_event)
+    await policy.sleep(policy.restart_delay)
+    _observe(policy.observer.record_restart)
+
+
 async def _run_announcement_worker(
     *,
     conn_mgr: WebSocketConnectionManager,
     announcement_feed: AnnouncementFeed,
     policy: _DeliveryPolicy,
 ) -> None:
-    """Consume announcements, restarting the loop after unexpected failures.
+    """Dequeue, deliver, and supervise announcements until cancelled.
 
-    Dequeue, delivery, and supervision stay in one coroutine so a restart
+    The loop keeps dequeue, delivery, and supervision together so a restart
     reuses the injected feed, connection manager, and policy without any
-    re-registration. Splitting supervision out would duplicate the retry loop
-    or require a second controller, so the coupling is deliberate.
+    re-registration. Observation and logging live in helpers, keeping the loop
+    to those three responsibilities. Splitting supervision out would duplicate
+    the retry loop or require a second controller, so the coupling is
+    deliberate.
     """
     while True:
-        event_dequeued = False
+        state = _ConsumeState()
         try:
-            # The consume span covers only the wait for the next feed event.
-            # Queue age is measured separately from the feed's enqueue time.
-            with _SafeSpan(policy.observer, CONSUME_SPAN):
-                announcement = await announcement_feed.next_event()
-            event_dequeued = True
-            try:
-                await _deliver_announcement(
-                    conn_mgr,
-                    announcement.workspace_id,
-                    announcement.payload,
-                    policy,
-                )
-            finally:
-                # Enqueue to delivery completion: this includes the queue wait
-                # and the delivery attempt, and excludes time before publish.
-                _observe(
-                    policy.observer.record_queue_to_delivery,
-                    policy.clock() - announcement.enqueued_at,
-                )
-        except Exception:
-            # This consumer serves every workspace, so any escaping delivery
-            # failure would permanently stop unrelated users' announcements.
-            logger.exception(
-                "Announcement worker failed; restarting in %s seconds",
-                policy.restart_delay,
-            )
-            if event_dequeued:
-                _observe(policy.observer.record_dropped_event)
-            await policy.sleep(policy.restart_delay)
-            _observe(policy.observer.record_restart)
+            await _consume_one(conn_mgr, announcement_feed, policy, state)
+        except Exception as failure:  # ruff: ignore[blind-except] - reported and restarted below
+            await _recover(policy, state, failure)
 
 
 # Explicit policy options keep the example adaptable; they are keyword-only.
@@ -372,6 +451,11 @@ def announcement_worker(  # ruff: ignore[too-many-arguments] - delivery and supe
     ``WorkerController.start()`` raises ``ValueError`` for a non-positive or
     non-finite ``send_timeout`` or a negative or non-finite ``restart_delay``
     instead of scheduling a worker that could never deliver or recover.
+
+    The seven keyword-only options keep the delivery, supervision, and
+    observation policy explicit at the call site. The example deliberately
+    avoids a settings object so every knob and its default is visible in one
+    place.
 
     Parameters
     ----------

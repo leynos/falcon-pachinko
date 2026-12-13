@@ -1,4 +1,13 @@
-"""Support services used by the reference application example."""
+"""Support services used by the reference application example.
+
+The module exports the workspace and project models, the in-memory
+``WorkspaceRepository`` and ``AuditTrail``, the header-based
+``TokenAuthenticator`` and its ``AuthenticationError``, and the announcement
+pipeline. ``Announcement`` is one queued event and ``AnnouncementFeed`` is the
+queue the announcement worker consumes. The feed timestamps every publish with
+an injectable monotonic clock so queue-to-delivery durations share one time
+base.
+"""
 
 from __future__ import annotations
 
