@@ -154,6 +154,7 @@ def test_run_build_uses_the_verified_command(
     assert "--no-build-isolation" not in command, "the release build must stay isolated"
     assert captured["cwd"] == tmp_path, "the injected workspace must be the cwd"
     assert captured["env"] == environment, "the supplied environment must be used"
+    assert captured["check"] is True, "a non-zero build exit must raise"
 
 
 def test_the_build_environment_sets_the_commit_time() -> None:
