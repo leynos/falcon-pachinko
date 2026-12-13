@@ -244,8 +244,11 @@ async def test_announcement_feed_preserves_order() -> None:
     )
     first_at = first.enqueued_at
     second_at = second.enqueued_at
-    assert first_at is not None and second_at is not None, (
-        "publish must record an enqueue timestamp when its clock works"
+    assert first_at is not None, (
+        "the first publish must record an enqueue timestamp when its clock works"
+    )
+    assert second_at is not None, (
+        "the second publish must record an enqueue timestamp when its clock works"
     )
     assert first_at <= second_at, (
         "publish must record monotonic enqueue timestamps in order"
