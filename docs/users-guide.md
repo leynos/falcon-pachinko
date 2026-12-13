@@ -1048,9 +1048,10 @@ counted with `announcement.worker.restarts`.
 Observations never include workspace identifiers, connection identifiers,
 payloads, or exception values; a span always finishes without receiving the
 worker's exception or traceback. An observer method that raises `Exception` is
-logged at debug level and never affects delivery or supervision.
-`BaseException` subclasses, including cancellation, propagate and are never
-swallowed.
+logged at debug level and never affects delivery or supervision. A clock
+failure is also logged at debug level, yields no duration, and is never counted
+as a delivery failure or a dropped event. `BaseException` subclasses, including
+cancellation, propagate and are never swallowed.
 
 The live pytest-bdd feature verifies the full journey, including
 `workspace.loaded`, `project.loaded`, `session.open`, `message.received`,

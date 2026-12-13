@@ -969,10 +969,12 @@ that the extension point is concrete rather than aspirational. Its
    a workspace or connection identifier, payload, or exception value, and span
    exits never receive the worker's exception or traceback. Observer methods
    that raise `Exception` are isolated: a telemetry failure is logged at DEBUG
-   and cannot change delivery or supervision. `BaseException` subclasses,
-   including cancellation, propagate and are never swallowed. The worker keeps
-   its separate DEBUG messages for disconnects and timeouts and its ERROR
-   record with a traceback for unexpected failures.
+   and cannot change delivery or supervision. A clock exception is logged at
+   DEBUG, yields no duration, and is never counted as a delivery failure or a
+   dropped event. `BaseException` subclasses, including cancellation, propagate
+   and are never swallowed. The worker keeps its separate DEBUG messages for
+   disconnects and timeouts and its ERROR record with a traceback for
+   unexpected failures.
 
 ### 3.9. API Overview
 

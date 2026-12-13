@@ -85,10 +85,13 @@ by the bounded outcomes `disconnected` and `timeout`, a dropped event is
 counted only after a successful dequeue whose delivery was abandoned, and
 restarts have their own counter. Observer methods that raise `Exception` are
 isolated: a telemetry fault is logged at DEBUG and cannot change delivery or
-supervision. `BaseException` subclasses, including cancellation, propagate and
-are never swallowed. Spans finish without the worker's exception or traceback,
-and no observation carries a workspace or connection identifier, payload, or
-exception value.
+supervision. The clock used for queue-to-delivery durations is a separate
+fallible dependency: a clock exception is also logged at DEBUG, yields no
+duration, and is never counted as a delivery failure or a dropped event.
+`BaseException` subclasses, including cancellation, propagate and are never
+swallowed. Spans finish without the worker's exception or traceback, and no
+observation carries a workspace or connection identifier, payload, or exception
+value.
 
 Dequeue, delivery, and supervision share one coroutine. A restart therefore
 reuses the injected feed, connection manager, clock, and policy without any
