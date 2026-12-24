@@ -308,6 +308,7 @@ def test_the_ceiling_contract_sees_the_lanes_it_guards() -> None:
 LABEL_DECLARING_WORKFLOWS = frozenset({
     "ci.yml",
     "coverage-main.yml",
+    "mutation.yml",
     "release.yml",
 })
 
