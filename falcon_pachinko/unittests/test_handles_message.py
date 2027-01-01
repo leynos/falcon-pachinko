@@ -175,7 +175,7 @@ def test_decorating_lifecycle_callback_is_rejected() -> None:
             """Resource that decorates a reserved disconnect callback."""
 
             @handles_message("disconnect")
-            async def on_disconnect(self, ws: WebSocketLike, payload: object) -> None:
+            async def on_disconnect(self, ws: WebSocketLike, payload: object) -> None:  # ty: ignore[incompatible-attribute-override]  # deliberate reserved-name override under test
                 """Declare a handler under the reserved disconnect callback name."""
 
 
@@ -189,7 +189,7 @@ def test_decorating_on_session_start_callback_is_rejected() -> None:
             """Resource that decorates a reserved session-start hook."""
 
             @handles_message("accepted")
-            async def on_session_start(
+            async def on_session_start(  # ty: ignore[incompatible-attribute-override]  # deliberate reserved-name override under test
                 self, ws: WebSocketLike, payload: object
             ) -> None:
                 """Declare a handler under the reserved session-start hook name."""
@@ -211,7 +211,7 @@ def test_decorating_lifecycle_name_under_unrelated_tag_is_rejected() -> None:
             """Resource that decorates on_connect under an unrelated tag."""
 
             @handles_message("anything")
-            async def on_connect(self, ws: WebSocketLike, payload: object) -> None:
+            async def on_connect(self, ws: WebSocketLike, payload: object) -> None:  # ty: ignore[incompatible-attribute-override]  # deliberate reserved-name override under test
                 """Declare a handler under the reserved on_connect name."""
 
 
@@ -234,7 +234,7 @@ def test_decorating_real_lifecycle_signature_is_rejected() -> None:
             @handles_message(  # ty: ignore[invalid-argument-type]  # the real lifecycle signature returns bool
                 "anything"
             )
-            async def on_connect(
+            async def on_connect(  # ty: ignore[incompatible-attribute-override]  # deliberate reserved-name override under test
                 self, req: object, ws: WebSocketLike, **params: object
             ) -> bool:
                 """Declare the real on_connect lifecycle signature as a handler."""
@@ -278,7 +278,7 @@ def test_decorated_handler_under_reserved_name_is_rejected() -> None:
             async def cleanup(self, ws: WebSocketLike, close_code: int) -> None:
                 """Stand in for a lifecycle callback under a neutral name."""
 
-            on_disconnect = handles_message("bye")(cleanup)
+            on_disconnect = handles_message("bye")(cleanup)  # ty: ignore[incompatible-attribute-override]  # deliberate reserved-name override under test
 
 
 def test_add_handler_rejects_partial_lifecycle_callback() -> None:
@@ -472,7 +472,7 @@ def test_lifecycle_predicate_recognises_every_rejected_shape() -> None:
     class StaticLifecycle(WebSocketResource):
         """Define the callback as a staticmethod, aliased under a neutral name."""
 
-        on_disconnect = staticmethod(_record_staticmethod_close)
+        on_disconnect = staticmethod(_record_staticmethod_close)  # ty: ignore[incompatible-attribute-override]  # deliberate reserved-name override under test
         on_bye = _record_staticmethod_close
 
     async def ordinary(self: object, ws: WebSocketLike, payload: object) -> None:
@@ -624,7 +624,7 @@ def test_none_handlers_mapping_is_replaced_before_registration() -> None:
     class NoneHandlersResource(WebSocketResource):
         """A resource that asks the descriptor to initialise its registry."""
 
-        handlers = None  # pyright: ignore[reportAssignmentType]  # tests None setup
+        handlers = None  # ty: ignore[invalid-assignment]  # pyright: ignore[reportAssignmentType]  # tests None setup
 
         @handles_message("fresh")
         async def handle_fresh(self, ws: WebSocketLike, payload: PingPayload) -> None:

@@ -47,10 +47,10 @@ TYPOS_CONFIG_BUILDER = $(UV) tool run --python 3.14 --from \
 RUFF_VERSION ?= 0.16.4
 RUFF ?= $(UV_GATE) tool --from ruff==$(RUFF_VERSION) -- ruff
 # Pin ty so `make` and CI invoke the same typechecker release. ty is
-# pre-1.0 and diagnostics shift between releases, so an unpinned install
+# still changing its diagnostics between releases, so an unpinned install
 # breaks the typecheck gate without any code change. Bump deliberately and
 # fix new diagnostics in the same commit.
-TY_VERSION ?= 0.0.74
+TY_VERSION ?= 1.5.0
 TY ?= $(UV_GATE) tool --from ty==$(TY_VERSION) -- ty
 # Pylint runs in two isolated tool environments, never in the project .venv:
 #

@@ -60,12 +60,12 @@ def _require_tagged_struct(candidate: object) -> msinspect.StructType:
     return info
 
 
-def validate_schema_types(schema: type) -> None:
+def validate_schema_types(schema: type | types.UnionType) -> None:
     """Ensure all schema types are tagged, object-encoded Structs.
 
     Parameters
     ----------
-    schema : type
+    schema : type | types.UnionType
         A tagged :class:`msgspec.Struct`, or a union of them.
 
     Raises
@@ -133,7 +133,9 @@ class SchemaDispatch:
         return member, tag
 
 
-def _schema_member_infos(schema: type) -> tuple[msinspect.StructType, ...]:
+def _schema_member_infos(
+    schema: type | types.UnionType,
+) -> tuple[msinspect.StructType, ...]:
     """Return the inspected Struct members of ``schema`` in declaration order."""
     # ``type_info`` derives the union itself, which is what reports msgspec's
     # mixed-tag and mismatched-tag-field diagnostics for a schema installed
@@ -155,7 +157,7 @@ def _tagged_member(member_info: msinspect.StructType) -> tuple[object, type[ms.S
 
 
 @functools.cache
-def schema_dispatch(schema: type) -> SchemaDispatch:
+def schema_dispatch(schema: type | types.UnionType) -> SchemaDispatch:
     """Resolve and cache the tag table for ``schema``.
 
     Class creation validates a declared ``schema``, but assigning one at
@@ -165,7 +167,7 @@ def schema_dispatch(schema: type) -> SchemaDispatch:
 
     Parameters
     ----------
-    schema : type
+    schema : type | types.UnionType
         A tagged :class:`msgspec.Struct`, or a union of them.
 
     Returns

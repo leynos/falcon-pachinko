@@ -102,7 +102,7 @@ jobs:
           # tests/test_toolchain_versions.py enforces that both sites stay
           # in sync. Bump the Makefile and these pins together.
           uv tool install ruff==0.16.4
-          uv tool install ty==0.0.74
+          uv tool install ty==1.5.0
 
       - name: Validate Makefile
         run: mbake validate Makefile

@@ -240,7 +240,7 @@ class WebSocketSimulator(_LifecycleSocket):
     @asynccontextmanager
     async def connected(
         self, *, subprotocol: str | None = None
-    ) -> cabc.AsyncIterator[WebSocketSimulator]:
+    ) -> cabc.AsyncGenerator[WebSocketSimulator, None]:
         """Accept the connection on entry and close it on exit."""
         await self.accept(subprotocol=subprotocol)
         try:

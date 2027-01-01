@@ -192,7 +192,7 @@ def make_node(node_id: str, transport: RecordingTransport) -> Node:
 @asynccontextmanager
 async def running_node(
     node: Node, transport: RecordingTransport
-) -> cabc.AsyncIterator[None]:
+) -> cabc.AsyncGenerator[None, None]:
     """Start fan-out through WorkerController and await listener readiness."""
     controller = WorkerController()
     await controller.start(node.fanout.run)

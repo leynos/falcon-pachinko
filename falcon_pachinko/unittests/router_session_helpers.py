@@ -58,6 +58,14 @@ class SessionSocket(WebSocketLike):
         """Reject sends; these router tests record dispatch directly."""
         raise NotImplementedError
 
+    async def send_text(self, message: str) -> None:
+        """Reject text sends; these router tests record dispatch directly."""
+        raise NotImplementedError
+
+    async def receive_text(self) -> str:
+        """Reject text receives; these router tests feed decoded frames."""
+        raise NotImplementedError
+
     async def receive_media(self) -> object:
         """Yield queued frames then a peer disconnect with code 4000."""
         self.receive_calls += 1

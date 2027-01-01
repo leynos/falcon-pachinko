@@ -324,7 +324,7 @@ async def test_snapshot_failure_emits_delivery_span_and_drops_event(
     )
     errors = error_records(caplog)
     assert len(errors) == 1, "the snapshot failure must be reported once"
-    assert errors[0].exc_info is not None, (
+    assert isinstance(errors[0].exc_info, tuple), (
         "the snapshot failure must be logged with a traceback"
     )
     assert isinstance(errors[0].exc_info[1], TimeoutError), (

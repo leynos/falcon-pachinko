@@ -44,7 +44,7 @@ def _observe_session_operation(
     *,
     span_name: LifecycleSpanName | None = None,
     failure_category: LifecycleFailureCategory = "other",
-) -> cabc.Iterator[_LifecycleObservation]:
+) -> cabc.Generator[_LifecycleObservation, None, None]:
     """Capture the final close category before completing a session observation.
 
     Yields

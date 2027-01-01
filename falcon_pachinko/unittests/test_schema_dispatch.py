@@ -697,7 +697,7 @@ async def test_runtime_assigned_mixed_tag_union_surfaces_the_error() -> None:
     r.bind_default_hook_manager()
     # Assigning the invalid schema after class creation bypasses the eager
     # check, which is the point of the regression.
-    r.schema = MixedTagUnion  # ty: ignore[invalid-assignment]  # deliberately bypasses validation
+    r.schema = MixedTagUnion  # deliberately bypasses validation
     raw = msjson.encode(IntegerTaggedMessage(value="eleven"))
     with pytest.raises(TypeError, match=r"both .int. and .str. tags"):
         await r.dispatch(DummyWS(), raw)

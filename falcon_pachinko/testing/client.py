@@ -490,7 +490,7 @@ class WebSocketTestClient:
         headers: cabc.Mapping[str, str] | None = None,
         subprotocols: cabc.Sequence[str] | None = None,
         trace: list[TraceEvent] | bool | None = None,
-    ) -> cabc.AsyncIterator[WebSocketTestSession]:
+    ) -> cabc.AsyncGenerator[WebSocketTestSession, None]:
         """Connect to ``path`` and yield a managed test-client session.
 
         ``trace`` accepts one of four values:
