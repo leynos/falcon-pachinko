@@ -40,7 +40,7 @@ jobs:
       # rather than resolving the caller repository. Not used for any
       # external cloud auth.
       id-token: write
-    uses: leynos/shared-actions/.github/workflows/mutation-mutmut.yml@20f4777cfc7619634408ce15b3761ec1f244d7ef
+    uses: leynos/shared-actions/.github/workflows/mutation-mutmut.yml@2db760517e882ca44cf8fdaafd9c1eaff528e7f2
     with:
       # The package is top-level, so the module-glob translation needs no
       # prefix stripped: `falcon_pachinko/router.py` scopes the run to
@@ -75,7 +75,7 @@ jobs:
       group: report-failure-mutation
       cancel-in-progress: false
     steps:
-      - uses: leynos/shared-actions/.github/actions/report-scheduled-failure@20f4777cfc7619634408ce15b3761ec1f244d7ef
+      - uses: leynos/shared-actions/.github/actions/report-scheduled-failure@2db760517e882ca44cf8fdaafd9c1eaff528e7f2
         with:
           lane: mutation
           needs: ${{ toJSON(needs) }}
