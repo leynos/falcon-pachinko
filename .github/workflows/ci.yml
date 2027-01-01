@@ -120,9 +120,6 @@ jobs:
       - name: Run linters
         run: make lint
 
-      - name: Duplication gate
-        uses: leynos/shared-actions/.github/actions/df12-duplication@20f4777cfc7619634408ce15b3761ec1f244d7ef
-
       # Drive the real PyPy and CPython Pylint passes through the Makefile. The
       # tests never skip, so an unprovisioned interpreter fails this step
       # instead of passing it silently.

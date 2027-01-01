@@ -1095,18 +1095,18 @@ pragmas.
 `make lint` provisions and runs a blocking duplication gate. The gate is the
 installed `df12-duplication` command from
 [df12-python-lints](https://github.com/leynos/df12-python-lints), pinned by
-commit in the Makefile (`DF12_GATES_SHA`) and run in CI through the
-shared-actions `df12-duplication` action; its behaviour, tests and benchmarks
-live in df12-python-lints. The detector is `corca-ai/nose` v0.20.0: the
-Rust-built `nose` executable, not the unrelated Python package of the same name.
-`df12-duplication install` downloads only official release archives and
-verifies them against the platform-specific SHA-256 digest table shipped in the
-package; it does not use cargo-binstall. `[tool.nose] version` is the only
-detector pin. The command validates that configured roots exist and contain
-Python candidates after the explicit exclusions, and fails with status 2 if any
-root has no effective Python sources. Stale allow-rule diagnostics say
-“unmatched in this scan” because absence from a ranked report does not prove
-that duplication has disappeared. The design was adapted from
+commit in the Makefile (`DF12_GATES_SHA`) and run in CI through `make lint`;
+its behaviour, tests and benchmarks live in df12-python-lints. The detector is
+`corca-ai/nose` v0.20.0: the Rust-built `nose` executable, not the unrelated
+Python package of the same name. `df12-duplication install` downloads only
+official release archives and verifies them against the platform-specific
+SHA-256 digest table shipped in the package; it does not use cargo-binstall.
+`[tool.nose] version` is the only detector pin. The command validates that
+configured roots exist and contain Python candidates after the explicit
+exclusions, and fails with status 2 if any root has no effective Python
+sources. Stale allow-rule diagnostics say “unmatched in this scan” because
+absence from a ranked report does not prove that duplication has disappeared.
+The design was adapted from
 [Episodic PR #276](https://github.com/leynos/episodic/pull/276).
 
 The scan covers production modules under `falcon_pachinko/`. Setuptools uses
