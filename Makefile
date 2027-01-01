@@ -131,7 +131,7 @@ AMBRLEAKS = $(UV_GATE) tool --python $(DF12_PYTHON) \
 	$(TOOLS) $(VENV_TOOLS)
 
 prepare: ## Install the locked development environment, offline first
-	$(UV_GATE) prepare --group dev
+	$(UV_GATE) prepare --group dev --extra examples
 
 .DEFAULT_GOAL := all
 
