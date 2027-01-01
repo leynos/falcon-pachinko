@@ -230,13 +230,13 @@ def _classic_tool(
     """Return the Makefile's classic-pass tool command, bound to PyPy."""
     assignments, argv = split_command(make_expand("$(PYLINT_TOOL)"))
     env = tool_environment() | assignments | {"PYLINTHOME": str(home)}
-    return env, [*argv, "--python", pypy_python]
+    return env, [*argv, "--python", pypy_python, "--"]
 
 
 def _df12_tool(home: pathlib.Path) -> tuple[dict[str, str], list[str]]:
     """Return the Makefile's df12-pass tool command."""
     assignments, argv = split_command(make_expand("$(DF12_TOOL)"))
-    return tool_environment() | assignments | {"PYLINTHOME": str(home)}, argv
+    return tool_environment() | assignments | {"PYLINTHOME": str(home)}, [*argv, "--"]
 
 
 @pytest.fixture(scope="module")

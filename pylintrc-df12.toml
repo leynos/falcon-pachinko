@@ -6,6 +6,8 @@
 # PyPy pass cannot inherit it through shared configuration.
 
 [tool.pylint.main]
+# The vendored uv_gate.py is byte-for-byte canonical; its digest is audited.
+ignore-patterns = ['^uv_gate\.py$']
 # The linter runs on CPython 3.14, but the project's Python baseline is 3.12.
 # The df12 checkers that depend on the baseline read `py-version`, not the host
 # interpreter, so pinning it here keeps them honest: in particular,

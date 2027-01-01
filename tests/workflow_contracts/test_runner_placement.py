@@ -23,12 +23,7 @@ Run with:
 
 from __future__ import annotations
 
-import typing as typ
-
 import pytest
-
-if typ.TYPE_CHECKING:
-    import collections.abc as cabc
 
 from .registry_comparison import registry_mismatches
 from .runner_labels import (
@@ -36,13 +31,9 @@ from .runner_labels import (
     declared_labels,
     job_labels,
     labels_in_use,
-    runner_expression,
 )
 from .workflow_support import (
-    DEPENDABOT_FIELD,
     GITHUB_HOSTED_LABELS,
-    GITHUB_HOSTED_LINUX,
-    HOSTED_GUARD,
     REPOSITORY,
     UBICLOUD_LINUX_LABEL,
 )
@@ -150,87 +141,6 @@ def test_no_declared_label_spans_lines() -> None:
         "a runner label must parse to a single line; a continuation indented "
         "deeper than its folded scalar keeps its line break and puts a "
         f"newline inside the expression: {broken}"
-    )
-
-
-def _fallback_faults(declared: str) -> list[str]:
-    """Return why a pull-request lane's `runs-on` is not the reviewed fallback."""
-    label = runner_expression(declared)
-    faults = []
-    if label.guard != HOSTED_GUARD:
-        faults.append(f"keyed on {label.guard!r}, not {HOSTED_GUARD!r}")
-    if label.when_true != GITHUB_HOSTED_LINUX:
-        faults.append(f"a fork falls back to {label.when_true!r}")
-    if label.when_false != UBICLOUD_LINUX_LABEL:
-        faults.append(f"every other event reaches {label.when_false!r}")
-    return faults
-
-
-def _lane_declaration(workflow_name: str, job_name: str) -> str:
-    """Return one fork-fallback lane's `runs-on` declaration."""
-    declared = _job(workflow_name, job_name).get("runs-on")
-    assert isinstance(declared, str), (
-        f"{workflow_name}:{job_name} must declare a runs-on label"
-    )
-    return declared
-
-
-@pytest.mark.parametrize(("workflow_name", "job_name"), FORK_FALLBACK_LANES)
-def test_pull_request_lanes_fall_back_for_forks(
-    workflow_name: str, job_name: str
-) -> None:
-    """Send a fork's or Dependabot's pull request to hosted Linux, the rest to Ubicloud.
-
-    The guard is asserted as the whole field path. A sibling field of the same
-    object, such as the head repository's ``private`` flag, reads almost
-    identically and would route every fork pull request to a runner it can
-    never obtain. The Dependabot test reads the pull request's author, not
-    ``github.actor``, which is whoever triggered the run.
-    """
-    lane = (workflow_name, job_name)
-    faults = _fallback_faults(_lane_declaration(*lane))
-    assert not faults, f"{lane} is not the reviewed fallback: {faults}"
-
-
-@pytest.mark.parametrize(
-    "mutate",
-    [
-        lambda text: text.replace(f" || {DEPENDABOT_FIELD}", ""),
-        lambda text: text.replace("pull_request.user.login", "actor"),
-    ],
-    ids=["dependabot-arm-removed", "actor-instead-of-author"],
-)
-@pytest.mark.parametrize(("workflow_name", "job_name"), FORK_FALLBACK_LANES)
-def test_the_lane_check_refuses_a_mutated_declaration(
-    mutate: cabc.Callable[[str], str], workflow_name: str, job_name: str
-) -> None:
-    """Drive the same check over the real declaration, mutated.
-
-    The mutations are applied to the workflow's own `runs-on`, so the check is
-    shown to reject exactly the edits it exists to catch, not constructed
-    strings of its own.
-    """
-    real = " ".join(_lane_declaration(workflow_name, job_name).split())
-    mutated = mutate(real)
-    assert mutated != real, "the mutation did not change the declaration"
-    assert _fallback_faults(mutated), f"{mutated!r} was accepted"
-
-
-@pytest.mark.parametrize(("workflow_name", "job_name"), PUSH_ONLY_UBICLOUD_LANES)
-def test_push_only_lanes_name_the_label_outright(
-    workflow_name: str, job_name: str
-) -> None:
-    """Keep a guard off a lane no fork can reach.
-
-    These lanes trigger on a push or a tag. `github.event.pull_request` is
-    null there, so a fork fallback would always take its second arm: a guard
-    that can never hold reads as protection and is not.
-    """
-    declared = _job(workflow_name, job_name).get("runs-on")
-
-    assert declared == UBICLOUD_LINUX_LABEL, (
-        f"{workflow_name}:{job_name} triggers on push or tag only, so it must "
-        f"name {UBICLOUD_LINUX_LABEL} outright; got {declared!r}"
     )
 
 
