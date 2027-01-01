@@ -63,7 +63,7 @@ async def _echo_handler(
 async def start_echo_server(
     *,
     subprotocols: tuple[str, ...] = (),
-) -> cabc.AsyncIterator[tuple[str, EchoState]]:
+) -> cabc.AsyncGenerator[tuple[str, EchoState], None]:
     """Start an echo server and yield its base URL and captured state."""
     state = EchoState(paths=[], headers=[], messages=[], subprotocols=[])
 

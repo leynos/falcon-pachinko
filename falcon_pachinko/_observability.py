@@ -63,7 +63,7 @@ class _LogOperationObservation:
 @contextlib.contextmanager
 def _observe_operation(
     logger: logging.Logger, operation: str, *, emit_success: bool = True
-) -> cabc.Iterator[_LogOperationObservation]:
+) -> cabc.Generator[_LogOperationObservation, None, None]:
     """Describe an operation without retaining application values.
 
     Handlers may convert these DEBUG records into application metrics or spans.
@@ -192,7 +192,7 @@ def _observe_lifecycle(
     operation: LifecycleOperation | None = None,
     *,
     options: _LifecycleOptions | None = None,
-) -> cabc.Iterator[_LifecycleObservation]:
+) -> cabc.Generator[_LifecycleObservation, None, None]:
     """Complete bounded metrics and spans without changing lifecycle policy.
 
     An absent observer makes no host callbacks or clock reads. Synchronous

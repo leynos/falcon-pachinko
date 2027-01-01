@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+- Annotate `WebSocketResource.schema` and `validate_schema_types` to accept a
+  union of Structs, so type checkers no longer reject `schema = Join | Leave`.
+
 ## [0.1.0-alpha3] - 2026-10-28
 
 ### Changed

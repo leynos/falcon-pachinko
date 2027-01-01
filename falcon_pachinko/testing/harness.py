@@ -309,7 +309,7 @@ class SimulatorRouterHarness:
         *,
         initial_inbound: cabc.Iterable[tuple[object, FrameKind]] | None = None,
         headers: cabc.Mapping[str, str] | None = None,
-    ) -> cabc.AsyncIterator[SimulatorConnection]:
+    ) -> cabc.AsyncGenerator[SimulatorConnection, None]:
         """Dispatch ``path`` through the router yielding a connection helper.
 
         Yields

@@ -37,6 +37,7 @@ type _DeliveryOutcome = typ.Literal["delivered", "rejected_fields", "conversion_
 
 if typ.TYPE_CHECKING:  # pragma: no cover - type hints only
     import collections.abc as cabc
+    import types
 
     from .protocols import WebSocketLike
     from .resource import WebSocketResource
@@ -382,7 +383,7 @@ async def dispatch_with_schema(
     # ``dispatch`` only routes here when a schema is set. Resolve the tag table
     # first so a misconfigured schema raises for every frame, good or bad,
     # rather than surfacing only once a well-formed object arrives.
-    schema = typ.cast("type", resource.schema)
+    schema = typ.cast("type | types.UnionType", resource.schema)
     try:
         table = schema_dispatch(schema)
     except TypeError:

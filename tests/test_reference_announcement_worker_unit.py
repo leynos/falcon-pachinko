@@ -304,7 +304,9 @@ async def test_backend_snapshot_timeout_is_reported_and_worker_restarts(
     )
     errors = error_records(caplog)
     assert len(errors) == 1, "the backend timeout must be reported once"
-    assert errors[0].exc_info is not None, "the failure must be logged with a traceback"
+    assert isinstance(errors[0].exc_info, tuple), (
+        "the failure must be logged with a traceback"
+    )
     assert isinstance(errors[0].exc_info[1], TimeoutError), (
         "the reported failure must be the backend timeout, not a recipient failure"
     )

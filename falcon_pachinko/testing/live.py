@@ -180,7 +180,7 @@ class LiveWebSocketServer:
     @asynccontextmanager
     async def connect(
         self, path: str, **kwargs: typ.Unpack[_ConnectOptions]
-    ) -> cabc.AsyncIterator[WebSocketSession]:
+    ) -> cabc.AsyncGenerator[WebSocketSession, None]:
         """Open and track a client session until its context exits."""
         async with self.client().connect(path, **kwargs) as session:
             self._sessions.add(session)

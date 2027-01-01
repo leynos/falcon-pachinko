@@ -128,7 +128,7 @@ class _UvicornAdapter:
 
             @typ.override
             @contextmanager
-            def capture_signals(self) -> cabc.Iterator[None]:
+            def capture_signals(self) -> cabc.Generator[None, None, None]:
                 """Leave signal ownership with the test process."""
                 yield
 

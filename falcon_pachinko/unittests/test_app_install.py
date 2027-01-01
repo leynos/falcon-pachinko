@@ -7,8 +7,8 @@ and application state management.
 
 from __future__ import annotations
 
-import threading
 import typing as typ
+from _thread import LockType
 
 import falcon.asgi
 import pytest
@@ -16,9 +16,6 @@ import pytest
 from falcon_pachinko import install
 from falcon_pachinko.resource import WebSocketResource
 from falcon_pachinko.websocket import RouteSpec, WebSocketConnectionManager
-
-# ``threading.Lock`` is a factory function, so capture the concrete lock type.
-LockType = type(threading.Lock())
 
 
 class DummyApp:

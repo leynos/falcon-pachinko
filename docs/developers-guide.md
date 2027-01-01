@@ -942,10 +942,9 @@ version is installed in `.github/workflows/ci.yml` with
 repository's Python sources, scripts and tests. Ruff runs in preview mode,
 targets py312, and also formats Python code blocks embedded in Markdown.
 
-`ty` is pinned at 0.0.74 via `TY_VERSION` in the Makefile, with a matching
-`uv tool install ty==0.0.74` step in CI. `ty` is pre-1.0 and its diagnostics
-shift between releases, which is why the version is pinned rather than left
-floating.
+`ty` is pinned at 1.5.0 via `TY_VERSION` in the Makefile, with a matching
+`uv tool install ty==1.5.0` step in CI. `ty` diagnostics shift between
+releases, which is why the version is pinned rather than left floating.
 
 `tests/test_toolchain_versions.py` is a contract test asserting that the
 Makefile pins and the CI pins name the same version, without hard-coding a

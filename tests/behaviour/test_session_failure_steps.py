@@ -103,7 +103,7 @@ def then_original_handler_error(
     falcon_reports = [
         record
         for record in caplog.records
-        if record.exc_info is not None and record.exc_info[1] is errors[0]
+        if isinstance(record.exc_info, tuple) and record.exc_info[1] is errors[0]
     ]
     assert len(falcon_reports) == 1, (
         "Falcon must report the original handler exception exactly once"

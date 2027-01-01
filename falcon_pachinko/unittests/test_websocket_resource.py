@@ -333,7 +333,7 @@ class StaticLifecycleResource(WebSocketResource):
         """Start with an empty fallback log."""
         self.fallback: list[str | bytes] = []
 
-    on_disconnect = staticmethod(_record_staticmethod_close)
+    on_disconnect = staticmethod(_record_staticmethod_close)  # ty: ignore[incompatible-attribute-override]  # deliberate descriptor shape under test
     on_bye = _record_staticmethod_close
 
     async def on_unhandled(self, ws: WebSocketLike, message: str | bytes) -> None:

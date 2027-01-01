@@ -15,6 +15,7 @@ import asyncio
 import collections.abc as cabc
 import functools
 import inspect
+import types  # ruff: ignore[typing-only-standard-library-import] - get_type_hints() needs it
 import typing as typ
 from contextlib import asynccontextmanager, suppress
 
@@ -63,7 +64,7 @@ class WebSocketResource:
     #: class by :meth:`_init_conventional_handler_names`; the base class lists
     #: nothing, so ``WebSocketResource`` itself never resolves a peer tag.
     _conventional_handler_names: typ.ClassVar[frozenset[str]] = frozenset()
-    schema: type | None = None
+    schema: type | types.UnionType | None = None
     hooks: typ.ClassVar[HookCollection] = HookCollection()
     _hook_manager: HookManager | None
 

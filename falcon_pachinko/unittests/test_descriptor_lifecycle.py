@@ -132,14 +132,14 @@ class SingledispatchLifecycleResource(_FallbackRecorder):
 class CachedPropertyLifecycleResource(_FallbackRecorder):
     """Define the lifecycle as a ``functools.cached_property``."""
 
-    on_disconnect = functools.cached_property(_record_descriptor_close)
+    on_disconnect = functools.cached_property(_record_descriptor_close)  # ty: ignore[incompatible-attribute-override]  # deliberate descriptor shape under test
     on_bye = _record_descriptor_close
 
 
 class PropertyLifecycleResource(_FallbackRecorder):
     """Define the lifecycle as a ``property``, aliased plainly."""
 
-    on_disconnect = property(_record_descriptor_close)
+    on_disconnect = property(_record_descriptor_close)  # ty: ignore[incompatible-property-override]  # deliberate descriptor shape under test
     on_bye = _record_descriptor_close
 
 
@@ -307,13 +307,13 @@ def test_lifecycle_predicate_recognises_every_descriptor_family() -> None:
     class CachedPropertyLifecycle(WebSocketResource):
         """Define the callback as a ``functools.cached_property``."""
 
-        on_disconnect = functools.cached_property(_record_descriptor_close)
+        on_disconnect = functools.cached_property(_record_descriptor_close)  # ty: ignore[incompatible-attribute-override]  # deliberate descriptor shape under test
         on_bye = _record_descriptor_close
 
     class PropertyLifecycle(WebSocketResource):
         """Define the callback as a ``property``."""
 
-        on_disconnect = property(_record_descriptor_close)
+        on_disconnect = property(_record_descriptor_close)  # ty: ignore[incompatible-property-override]  # deliberate descriptor shape under test
         on_bye = _record_descriptor_close
 
     # Each shape is checked against the owner that actually carries it: the

@@ -303,7 +303,9 @@ def _build_accepted_cleanup_scenario(
 
 
 @contextlib.contextmanager
-def _capture_loop_exception_context() -> cabc.Iterator[list[dict[str, object]]]:
+def _capture_loop_exception_context() -> cabc.Generator[
+    list[dict[str, object]], None, None
+]:
     """Capture loop-reported failures until the context exits."""
     loop = asyncio.get_running_loop()
     previous_handler = loop.get_exception_handler()
