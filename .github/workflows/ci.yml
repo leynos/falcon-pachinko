@@ -69,7 +69,7 @@ jobs:
         # `--git`. The action
         # installs a prebuilt release through a hardened cargo-binstall rather
         # than building from source.
-        uses: leynos/shared-actions/.github/actions/install-mdtablefix@20f4777cfc7619634408ce15b3761ec1f244d7ef
+        uses: leynos/shared-actions/.github/actions/install-mdtablefix@2db760517e882ca44cf8fdaafd9c1eaff528e7f2
         with:
           version: "0.6.1"
 
@@ -116,7 +116,7 @@ jobs:
       # Runs Ruff, the classic Pylint pass on PyPy, and the df12 pass on
       # CPython 3.14. Each Pylint pass verifies its interpreter first.
       - name: Install the YAML lint tools
-        uses: leynos/shared-actions/.github/actions/install-yaml-lint@20f4777cfc7619634408ce15b3761ec1f244d7ef
+        uses: leynos/shared-actions/.github/actions/install-yaml-lint@2db760517e882ca44cf8fdaafd9c1eaff528e7f2
       - name: Run linters
         run: make lint
 
@@ -180,7 +180,7 @@ jobs:
       # the work and the CodeScene upload for the same commit.
       - name: Generate coverage
         if: github.event_name == 'pull_request'
-        uses: leynos/shared-actions/.github/actions/generate-coverage@20f4777cfc7619634408ce15b3761ec1f244d7ef
+        uses: leynos/shared-actions/.github/actions/generate-coverage@2db760517e882ca44cf8fdaafd9c1eaff528e7f2
         with:
           output-path: coverage.xml
           format: cobertura
