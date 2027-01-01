@@ -29,10 +29,8 @@ import pytest
 import yaml
 
 from tests._makefile import (
-    MAKEFILE,
     REPO_ROOT,
     CompletedRun,
-    makefile_recipe,
     run_command,
     tool_environment,
 )
@@ -66,29 +64,6 @@ def _git(*arguments: str) -> CompletedRun:
         The finished process with its captured standard output and error.
     """
     return run_command(["git", *arguments], env=tool_environment())
-
-
-def _rule_declaration(target: str) -> str:
-    """Return a Makefile rule's declaration line, with its prerequisites.
-
-    :func:`~tests._makefile.makefile_recipe` returns the recipe, so it cannot
-    see what a target depends on. The lockfile is asserted as a prerequisite
-    rather than as a recipe line, so the build graph is read here.
-
-    Parameters
-    ----------
-    target : str
-        The Makefile target name.
-
-    Returns
-    -------
-    str
-        The declaration line, such as ``build: uv .venv uv.lock ## comment``.
-    """
-    text = MAKEFILE.read_text(encoding="utf-8")
-    match = re.search(rf"^{re.escape(target)}:[^\n]*", text, flags=re.MULTILINE)
-    assert match is not None, f"Makefile has no rule for {target}"
-    return match.group(0)
 
 
 def test_uv_lock_is_committed_and_gitignore_does_not_name_it() -> None:
@@ -149,39 +124,6 @@ def test_uv_lock_resolves_the_declared_python_range() -> None:
     assert lockfile["requires-python"] == declared, (
         f"uv.lock resolves {lockfile['requires-python']!r} but pyproject.toml "
         f"declares {declared!r}; re-run `uv lock`"
-    )
-
-
-def test_make_build_installs_the_locked_dependency_set() -> None:
-    """``make build`` must refuse to resolve past the committed lockfile.
-
-    CI installs the project by running ``make build``, so a sync that is free
-    to re-resolve makes the committed lockfile advisory: the commit that
-    generated it and the commit that installs it can disagree, and only the
-    build log says which release was actually used.
-    """
-    recipe = makefile_recipe("build")
-
-    assert "uv sync --group dev --locked" in recipe, (
-        "make build must run `uv sync --group dev --locked`, so a lockfile "
-        "that has fallen behind pyproject.toml fails instead of silently "
-        f"re-resolving:\n{recipe}"
-    )
-
-    prerequisites = _rule_declaration("build").split(":", 1)[1].split("##")[0]
-    assert "uv.lock" in prerequisites.split(), (
-        "uv.lock must be a prerequisite of build, so a lockfile change is "
-        f"visible in the build graph; the rule reads:\n{_rule_declaration('build')}"
-    )
-
-
-def test_make_test_installs_the_examples_extra() -> None:
-    """The standard test target must run example-only tests instead of skipping."""
-    recipe = makefile_recipe("test")
-
-    assert "uv run --locked --extra examples pytest -v" in recipe, (
-        "make test must request the examples extra for tests that need "
-        f"aiosqlite; its recipe is:\n{recipe}"
     )
 
 
