@@ -28,7 +28,7 @@ pytestmark = pytest.mark.skipif(MAKE is None, reason="make is not installed")
 
 def _runs_the_suite(words: list[str]) -> bool:
     """Report whether ``words`` is the ``uv run ... pytest -v`` suite command."""
-    return words[:1] == ["uv"] and {"pytest", "-v"} <= set(words)
+    return {"run", "pytest", "-v"} <= set(words)
 
 
 def _pytest_arguments(target: str, *overrides: str) -> list[str]:

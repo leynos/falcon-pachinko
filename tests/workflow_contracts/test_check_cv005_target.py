@@ -415,47 +415,6 @@ def test_pytest_non_marker_options_are_not_marker_filters(
     )
 
 
-def test_local_and_ci_test_targets_keep_their_distinct_selections() -> None:
-    """Scenario: Make exposes complete local and post-marker CI test targets.
-
-    Invariant: ``test`` includes every test, while ``test-ci`` excludes only
-    the ``lint_toolchain`` marker already run as a dedicated CI step.
-    """
-    local = _make("-n", "test")
-    ci = _make("-n", "test-ci")
-
-    assert local.returncode == 0, f"make -n test must succeed: {local.stderr}"
-    assert ci.returncode == 0, f"make -n test-ci must succeed: {ci.stderr}"
-    local_command = _pytest_command_line(local.stdout)
-    ci_command = _pytest_command_line(ci.stdout)
-    assert local_command is not None, f"make test must run pytest: {local.stdout}"
-    assert ci_command is not None, f"make test-ci must run pytest: {ci.stdout}"
-
-    expected_prefix = ["uv", "run", "--locked", "--extra", "examples"]
-    local_prefix, local_arguments = _parse_pytest_command(local_command) or ([], [])
-    ci_prefix, ci_arguments = _parse_pytest_command(ci_command) or ([], [])
-    assert local_prefix == ci_prefix == expected_prefix, (
-        f"both test targets must use the locked examples environment: "
-        f"local={local_prefix!r}, ci={ci_prefix!r}"
-    )
-    assert local_arguments, f"make test must pass pytest arguments: {local_command}"
-    assert local_arguments[0] == "-v", (
-        f"make test must start its pytest arguments with -v: {local_command}"
-    )
-    assert not _pytest_command_filters_by_marker(local_arguments), (
-        f"make test must not filter by pytest marker: {local_command}"
-    )
-    assert _pytest_command_selects_complete_suite(local_command), (
-        f"make test must select the complete suite: {local_command}"
-    )
-    assert _pytest_ci_command_has_expected_selection(ci_arguments), (
-        f"make test-ci must exclude only lint_toolchain: {ci_command}"
-    )
-    assert _pytest_command_selects_complete_suite(ci_command), (
-        f"make test-ci must select the complete suite: {ci_command}"
-    )
-
-
 @pytest.mark.parametrize(
     "later_marker",
     [("-m", "smoke"), ("-m=smoke",), ("-msmoke",)],

@@ -138,7 +138,10 @@ def stub_bin(tmp_path: pathlib.Path) -> pathlib.Path:
     for tool in STUBBED_TOOLS:
         stub = directory / tool
         stub.write_text(
-            f'#!/bin/sh\nprintf "%s %s\\n" "{tool}" "$*" >> "{log}"\nexit 0\n',
+            f'#!/bin/sh\nprintf "%s %s\\n" "{tool}" "$*" >> "{log}"\n'
+            # The uv helper asks uv where its cache is before anything else.
+            'case "$*" in *"cache dir") printf "%s\\n" '
+            f'"{tmp_path}/uv-cache";; esac\nexit 0\n',
             encoding="utf-8",
         )
         stub.chmod(0o755)
