@@ -14,21 +14,28 @@ MDTABLEFIX_SELECT = --git --include-untracked
 MDTABLEFIX_RULES = --wrap --renumber --breaks --ellipsis --fences
 TOOLS = $(MDLINT) $(MDTABLEFIX) $(NIXIE) uv
 VENV_TOOLS = pytest
+# Every uv call goes through the vendored helper, which cleans the environment,
+# uses the global uv cache, runs offline first and goes online at most once. See
+# https://github.com/leynos/shared-actions/tree/main/uv_gate for the contract.
+# Called directly: typos-config-builder at a release tag, which the spelling
+# baseline requires.
+UV_GATE ?= python3 scripts/uv_gate.py
 UV ?= uv
-UV_ENV = UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools
+# The helper finds uv on PATH, so a caller's UV=/path/to/uv is honoured by putting
+# that uv's directory first on PATH for every recipe.
+export PATH := $(if $(findstring /,$(UV)),$(patsubst %/,%,$(dir $(UV))):)$(PATH)
 # The duplication gate is the installed df12-duplication command. It downloads
 # the nose release named by [tool.nose] version and verifies it against the
 # digest table shipped in the package, so no nose pin or digest lives here.
 DF12_GATES_SHA ?= 56ad71721c3f1f2164ec84b69150582488f1a927
 DF12_GATES = git+https://github.com/leynos/df12-python-lints.git@$(DF12_GATES_SHA)
-DUPLICATION = $(UV_ENV) $(UV) tool run --from \
-	'df12-python-lints[duplication] @ $(DF12_GATES)' df12-duplication
+DUPLICATION = $(UV_GATE) tool --from 'df12-python-lints[duplication] @ $(DF12_GATES)' -- df12-duplication
 # Retain the typos-config-builder gate: the bespoke spelling machinery, and
 # the PATHSPEC_VERSION and TYPOS_VERSION pins that served only it, were
 # retired in favour of this single gate subcommand. The RUFF_VERSION below is
 # a separate pin driving the repository-wide format and lint gates.
 TYPOS_CONFIG_BUILDER_VERSION ?= v0.1.3
-TYPOS_CONFIG_BUILDER = $(UV_ENV) $(UV) tool run --python 3.14 --from \
+TYPOS_CONFIG_BUILDER = $(UV) tool run --python 3.14 --from \
 	"git+https://github.com/leynos/typos-config-builder.git@$(TYPOS_CONFIG_BUILDER_VERSION)" \
 	typos-config-builder
 # Pin Ruff so `make` invokes the same version as the `ruff==` pin in
@@ -38,13 +45,13 @@ TYPOS_CONFIG_BUILDER = $(UV_ENV) $(UV) tool run --python 3.14 --from \
 # This pin is unrelated to the retired spelling-helper RUFF_VERSION: it drives
 # the repository-wide format and lint gates.
 RUFF_VERSION ?= 0.16.4
-RUFF ?= $(UV) tool run --from ruff==$(RUFF_VERSION) ruff
+RUFF ?= $(UV_GATE) tool --from ruff==$(RUFF_VERSION) -- ruff
 # Pin ty so `make` and CI invoke the same typechecker release. ty is
 # pre-1.0 and diagnostics shift between releases, so an unpinned install
 # breaks the typecheck gate without any code change. Bump deliberately and
 # fix new diagnostics in the same commit.
 TY_VERSION ?= 0.0.74
-TY ?= $(UV) tool run --from ty==$(TY_VERSION) ty
+TY ?= $(UV_GATE) tool --from ty==$(TY_VERSION) -- ty
 # Pylint runs in two isolated tool environments, never in the project .venv:
 #
 # - Classic checks: vanilla Pylint on PyPy 8.0.0's Python 3.12 build, one
@@ -78,7 +85,7 @@ PYPY_RELEASE ?= 8.0.0
 PYPY_PYTHON_VERSION ?= 3.12.14
 PYPY_DOWNLOADS_JSON ?= tools/pypy-downloads.json
 PYPY_INSTALL_DIR ?= .uv-python
-PYPY_UV = $(UV_ENV) UV_PYTHON_INSTALL_DIR=$(PYPY_INSTALL_DIR) \
+PYPY_UV = UV_PYTHON_INSTALL_DIR=$(PYPY_INSTALL_DIR) \
 	UV_PYTHON_DOWNLOADS_JSON_URL=$(PYPY_DOWNLOADS_JSON) $(UV)
 PYPY_REQUEST = pypy@$(PYPY_PYTHON_VERSION)
 # Install the pinned build if needed, then print its executable path.
@@ -89,7 +96,7 @@ PYPY_PROVISION = $(PYPY_UV) python install --managed-python --no-bin \
 # interpreter inside the tool environment before Pylint runs.
 PYLINT_PYTHON ?=
 PYLINT_TOOL = PYLINTHOME=$(PYLINT_CACHE)/pypy$(PYPY_PYTHON_VERSION)-v$(PYPY_RELEASE) \
-	$(UV_ENV) $(UV) tool run --from pylint==$(PYLINT_VERSION) \
+	$(UV_GATE) tool --from 'pylint==$(PYLINT_VERSION)' \
 	--with astroid==$(ASTROID_VERSION)
 PYLINT_RUNTIME_CHECK = --implementation pypy --python-version 3.12 \
 	--pypy-version $(PYPY_RELEASE) --require-dist pylint==$(PYLINT_VERSION) \
@@ -103,8 +110,8 @@ DF12_PYTHON_LINTS_VERSION ?= 0.4.0
 DF12_PYTHON_LINTS_REF ?= 390ab091270cc3f70ac013deee8ed16f5180d802
 DF12_PYTHON_LINTS = df12-python-lints @ git+https://github.com/leynos/df12-python-lints.git@$(DF12_PYTHON_LINTS_REF)
 DF12_TOOL = PYLINTHOME=$(PYLINT_CACHE)/cpython$(DF12_PYTHON_VERSION) \
-	$(UV_ENV) $(UV) tool run --python $(DF12_PYTHON) \
-	--from pylint==$(PYLINT_VERSION) --with astroid==$(ASTROID_VERSION) \
+	$(UV_GATE) tool --python $(DF12_PYTHON) \
+	--from 'pylint==$(PYLINT_VERSION)' --with astroid==$(ASTROID_VERSION) \
 	--with '$(DF12_PYTHON_LINTS)'
 DF12_RUNTIME_CHECK = --implementation cpython \
 	--python-version $(DF12_PYTHON_VERSION) \
@@ -112,31 +119,30 @@ DF12_RUNTIME_CHECK = --implementation cpython \
 	--require-dist astroid==$(ASTROID_VERSION) \
 	--require-dist df12-python-lints==$(DF12_PYTHON_LINTS_VERSION) \
 	--require-module df12_python_lints --forbid-module pylint_pypy_shim
-AMBRLEAKS = $(UV_ENV) $(UV) tool run --python $(DF12_PYTHON) \
+AMBRLEAKS = $(UV_GATE) tool --python $(DF12_PYTHON) \
 	--from '$(DF12_PYTHON_LINTS)' --with pylint==$(PYLINT_VERSION) \
-	--with astroid==$(ASTROID_VERSION) ambrleaks
+	--with astroid==$(ASTROID_VERSION) -- ambrleaks
 
-.PHONY: help all clean build build-release release-wheel update-build-constraints \
+.PHONY: prepare help all clean build build-release release-wheel update-build-constraints \
 	lint interrogate lint-pylint lint-df12 \
 	pylint-pypy-python fmt check-fmt markdownlint nixie spelling test test-ci \
 	test-workflow-contracts test-release-security check-cv005 typecheck \
 	duplication duplication-allow mutation mutation-results \
 	$(TOOLS) $(VENV_TOOLS)
 
+prepare: ## Install the locked development environment, offline first
+	$(UV_GATE) prepare --group dev
+
 .DEFAULT_GOAL := all
 
 all: build check-fmt test test-workflow-contracts typecheck spelling
-
-.venv: pyproject.toml
-	uv venv --clear
 
 # `--locked` refuses to resolve past the committed uv.lock, so a stale or
 # edited lockfile fails here instead of silently installing a different set
 # than the one the repository reviewed. `uv.lock` is named as a prerequisite
 # so the dependency is visible in the build graph; the recipe itself always
 # runs, because `build` is phony.
-build: uv .venv uv.lock ## Build virtual-env and install deps
-	uv sync --group dev --locked
+build: uv uv.lock prepare ## Build virtual-env and install deps
 
 # `build-release` is the short name older checklists use. It runs the one
 # reviewed release recipe rather than a second, single-wheel build whose flags
@@ -174,7 +180,7 @@ define ensure_tool
 endef
 
 define ensure_tool_venv
-	@uv run --locked which $(1) >/dev/null 2>&1 || { \
+	@$(UV_GATE) run -- which $(1) >/dev/null 2>&1 || { \
 	  printf "Error: '%s' is required in the virtualenv, but is not installed\n" "$(1)" >&2; \
 	  exit 1; \
 	}
@@ -183,7 +189,7 @@ endef
 $(TOOLS): ## Verify required CLI tools
 	$(call ensure_tool,$@)
 
-$(VENV_TOOLS): ## Verify required CLI tools in venv
+$(VENV_TOOLS): prepare ## Verify required CLI tools in venv
 	$(call ensure_tool_venv,$@)
 
 fmt: uv $(MDTABLEFIX) $(MDLINT) ## Format sources
@@ -199,8 +205,7 @@ check-fmt: uv $(MDTABLEFIX) ## Verify formatting
 # Docstring presence for every Python file the repository owns. Ruff keeps docstring
 # style; interrogate only checks that a docstring exists.
 INTERROGATE_VERSION ?= 1.7.0
-INTERROGATE = $(UV) tool run \
-	--from 'interrogate==$(INTERROGATE_VERSION)' interrogate
+INTERROGATE = $(UV_GATE) tool --from 'interrogate==$(INTERROGATE_VERSION)' -- interrogate
 INTERROGATE_TARGETS ?= falcon_pachinko examples scripts tests tools
 # Level 2 prints a MISSED row per undocumented definition, which the
 # `interrogate` target fails on: the rounded percentage alone passes a lone gap.
@@ -252,14 +257,14 @@ lint-pylint: uv ## Run the classic Pylint checks on PyPy 8.0.0 (Python 3.12)
 	set -eu; \
 	python='$(PYLINT_PYTHON)'; \
 	if [ -z "$$python" ]; then python=$$($(PYPY_PROVISION)); fi; \
-	$(PYLINT_TOOL) --python "$$python" \
+	$(PYLINT_TOOL) --python "$$python" -- \
 		python tools/check_lint_runtime.py $(PYLINT_RUNTIME_CHECK); \
-	$(PYLINT_TOOL) --python "$$python" \
+	$(PYLINT_TOOL) --python "$$python" -- \
 		pylint --rcfile=pyproject.toml --jobs=0 $(PYLINT_TARGETS)
 
 lint-df12: uv ## Run df12-python-lints and ambrleaks on CPython 3.14
-	$(DF12_TOOL) python tools/check_lint_runtime.py $(DF12_RUNTIME_CHECK)
-	$(DF12_TOOL) pylint --rcfile=pylintrc-df12.toml --jobs=0 $(PYLINT_TARGETS)
+	$(DF12_TOOL) -- python tools/check_lint_runtime.py $(DF12_RUNTIME_CHECK)
+	$(DF12_TOOL) -- pylint --rcfile=pylintrc-df12.toml --jobs=0 $(PYLINT_TARGETS)
 	$(AMBRLEAKS) tests
 
 typecheck: build uv ## Run typechecking
@@ -288,10 +293,10 @@ PYTEST_WORKERS ?= 2
 PYTEST_XDIST = -n $(PYTEST_WORKERS) --dist loadfile
 
 test: build uv pytest ## Run the complete test suite
-	uv run --locked --extra examples pytest -v $(PYTEST_XDIST)
+	$(UV_GATE) run --extra examples -- pytest -v $(PYTEST_XDIST)
 
 test-ci: build uv pytest ## Run tests after CI's dedicated lint-toolchain step
-	uv run --locked --extra examples pytest -v -m "not lint_toolchain" $(PYTEST_XDIST)
+	$(UV_GATE) run --extra examples -- pytest -v -m "not lint_toolchain" $(PYTEST_XDIST)
 
 # Mutation testing is not a commit gate: it is slow and it is informational.
 # `.github/workflows/mutation.yml` calls the estate's reusable workflow, which
@@ -302,7 +307,7 @@ test-ci: build uv pytest ## Run tests after CI's dedicated lint-toolchain step
 # `[tool.mutmut]` has no key for one.
 MUTMUT_VERSION ?= 3.6.0
 MUTMUT_PYTHON ?= 3.13
-MUTMUT = UV_PYTHON=$(MUTMUT_PYTHON) $(UV_ENV) $(UV) run --locked --with mutmut==$(MUTMUT_VERSION) mutmut
+MUTMUT = UV_PYTHON=$(MUTMUT_PYTHON) $(UV) run --locked --with mutmut==$(MUTMUT_VERSION) mutmut
 
 mutation: build uv ## Run mutation testing locally (slow)
 	$(MUTMUT) run
@@ -318,9 +323,7 @@ mutation-results: uv ## Show the last mutation run's results
 # commit, so a fix to the rules is a pin bump. `.github/cv005.toml` holds this
 # repository's parameters.
 CV005_CONTRACTS_REF ?= f84a7def5646a6fc7ba77c1f486906f66a0fed96
-CV005_CONTRACTS = $(UV_ENV) $(UV) tool run --python 3.13 \
-	--from 'git+https://github.com/leynos/shared-actions@$(CV005_CONTRACTS_REF)\#subdirectory=packages/cv005-contracts' \
-	cv005-contracts
+CV005_CONTRACTS = $(UV_GATE) tool --python 3.13 --from 'git+https://github.com/leynos/shared-actions@$(CV005_CONTRACTS_REF)\#subdirectory=packages/cv005-contracts' -- cv005-contracts
 
 # Hold the CodeScene and coverage shape every repository shares. It needs only
 # `uv`, which fetches the Python 3.13 the library runs under.
@@ -331,16 +334,13 @@ check-cv005: ## Check the shared CV-005 CodeScene workflow contracts
 # source, so they are fast and worth running on their own while editing a
 # workflow. `test` collects them too, which is what makes them a gate.
 test-workflow-contracts: check-cv005 build uv pytest ## Check the CI workflows' shape
-	uv run --locked pytest tests/workflow_contracts -v
+	$(UV_GATE) run -- pytest tests/workflow_contracts -v
 
 # The release build contracts read `pyproject.toml`, the generated constraints,
 # the Makefile recipes and the workflow documents. They are fast enough to run
 # on their own while editing any of them, and `test` collects them too.
 test-release-security: build uv pytest ## Check release build inputs and authority
-	uv run --locked pytest -v tests/test_release_build_inputs.py \
-	  tests/test_release_wheel.py \
-	  tests/test_verify_build_distributions.py \
-	  tests/workflow_contracts/test_release_build_security.py
+	$(UV_GATE) run -- pytest -v tests/test_release_build_inputs.py tests/test_release_wheel.py tests/test_verify_build_distributions.py tests/workflow_contracts/test_release_build_security.py
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?##' $(MAKEFILE_LIST) | \

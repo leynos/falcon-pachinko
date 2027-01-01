@@ -34,7 +34,8 @@ jobs:
     # repository). The author is tested, not the actor, which changes when
     # someone else pushes to the branch.
     runs-on: >-
-      ${{ (github.event.pull_request.head.repo.fork
+      ${{ (vars.UBICLOUD_RUNNERS == 'off'
+      || github.event.pull_request.head.repo.fork
       || github.event.pull_request.user.login == 'dependabot[bot]')
       && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     # Ubicloud runners register as just-in-time self-hosted runners, so
@@ -95,7 +96,7 @@ jobs:
 
       - name: Install CLI tools
         run: |
-          for tool in mbake; do uv tool install ${tool}; done
+          uv tool install mbake==1.4.6
           # Pin ruff and ty to the versions the Makefile invokes
           # (RUFF_VERSION and TY_VERSION); the contract test
           # tests/test_toolchain_versions.py enforces that both sites stay
@@ -205,7 +206,8 @@ jobs:
     # This lane follows the same fork and Dependabot runner routing as the
     # main CI lane. Fork pull requests cannot obtain an Ubicloud runner.
     runs-on: >-
-      ${{ (github.event.pull_request.head.repo.fork
+      ${{ (vars.UBICLOUD_RUNNERS == 'off'
+      || github.event.pull_request.head.repo.fork
       || github.event.pull_request.user.login == 'dependabot[bot]')
       && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     # The uncovered full suite needs more headroom than the measured main CI
@@ -250,7 +252,8 @@ jobs:
 
   build-dist:
     runs-on: >-
-      ${{ (github.event.pull_request.head.repo.fork
+      ${{ (vars.UBICLOUD_RUNNERS == 'off'
+      || github.event.pull_request.head.repo.fork
       || github.event.pull_request.user.login == 'dependabot[bot]')
       && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 15

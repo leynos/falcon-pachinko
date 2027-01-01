@@ -29,7 +29,7 @@ jobs:
   # queues behind a hosted job; every job that attests, uploads, or releases
   # waits on it instead.
   check-version:
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ vars.UBICLOUD_RUNNERS == 'off' && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -54,7 +54,7 @@ jobs:
   # than exactly one sdist, and `ci.yml` runs the same check on every pull
   # request.
   build-wheels:
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ vars.UBICLOUD_RUNNERS == 'off' && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -85,7 +85,7 @@ jobs:
     needs:
       - check-version
       - build-wheels
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ vars.UBICLOUD_RUNNERS == 'off' && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -164,7 +164,7 @@ jobs:
     needs:
       - check-version
       - attest
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ vars.UBICLOUD_RUNNERS == 'off' && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 30
     permissions:
       contents: write # Create or update the GitHub Release and its assets.
@@ -262,7 +262,7 @@ jobs:
       - draft-release
     # Release orchestration uploads artefacts built on the Ubicloud runners.
     # Keep its placement consistent with the repository's release lanes.
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ vars.UBICLOUD_RUNNERS == 'off' && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 30
     environment:
       name: pypi
@@ -378,7 +378,7 @@ jobs:
       - check-version
       - draft-release
       - publish-pypi
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ vars.UBICLOUD_RUNNERS == 'off' && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 30
     permissions:
       contents: write # Create or update the GitHub Release and its assets.
