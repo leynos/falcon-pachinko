@@ -216,6 +216,8 @@ max-locals = 10
 # df12-python-lints checkers run in a separate CPython 3.14 pass configured by
 # pylintrc-df12.toml; no plugin is loaded here, so this pass cannot inherit it.
 [tool.pylint.main]
+# The vendored uv_gate.py is byte-for-byte canonical; its digest is audited.
+ignore-patterns = ['^uv_gate\.py$']
 # Activate rules whose behaviour depends on the project's Python baseline.
 py-version = "3.12"
 # Expand directory targets like tests and examples even when a target is not
